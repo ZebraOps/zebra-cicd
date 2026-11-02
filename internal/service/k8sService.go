@@ -11,6 +11,7 @@ import (
 	"github.com/ZebraOps/ZebraCICD/internal/types"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -162,4 +163,78 @@ func (s *K8SService) DeleteCluster(clusterID uint) error {
 
 func (s *K8SService) ListClustersWithConditions(conditions types.ClusterQueryConditions, page, size int) ([]model.K8SCluster, int64, error) {
 	return s.clusterRepo.ListWithConditions(conditions, page, size)
+}
+
+// DeletePod 删除指定 Pod（重建由控制器负责，相当于重启这个副本）
+func (s *K8SService) DeletePod(clusterID uint, namespace, name string) error {
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return err
+	}
+	clientset, err := s.createK8sClient(cluster)
+	if err != nil {
+		return err
+	}
+	return clientset.CoreV1().Pods(namespace).Delete(context.TODO(), name, metav1.DeleteOptions{})
+}
+
+// RestartDeployment 触发滚动重启：给 Pod 模板打 restartedAt 注解（等同 kubectl rollout restart）
+func (s *K8SService) RestartDeployment(clusterID uint, namespace, name string) (string, error) {
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return "", err
+	}
+	clientset, err := s.createK8sClient(cluster)
+	if err != nil {
+		return "", err
+	}
+
+	stamp := time.Now().Format(time.RFC3339)
+	patch := fmt.Sprintf(
+		`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"%s"}}}}}`,
+		stamp,
+	)
+	_, err = clientset.AppsV1().Deployments(namespace).Patch(
+		context.TODO(), name, k8stypes.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{},
+	)
+	if err != nil {
+		return "", err
+	}
+	return stamp, nil
+}
+
+// GetDeployment 读 Deployment 的关键状态（重启验证要看 restartedAt 和副本数）
+func (s *K8SService) GetDeployment(clusterID uint, namespace, name string) (map[string]interface{}, error) {
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	clientset, err := s.createK8sClient(cluster)
+	if err != nil {
+		return nil, err
+	}
+	d, err := clientset.AppsV1().Deployments(namespace).Get(context.TODO(), name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+
+	restartedAt := ""
+	if d.Spec.Template.Annotations != nil {
+		restartedAt = d.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]
+	}
+	return map[string]interface{}{
+		"name":         d.Name,
+		"namespace":    d.Namespace,
+		"replicas":     d.Status.Replicas,
+		"ready":        d.Status.ReadyReplicas,
+		"updated":      d.Status.UpdatedReplicas,
+		"available":    d.Status.AvailableReplicas,
+		"restarted_at": restartedAt,
+		"image":        func() string {
+			if len(d.Spec.Template.Spec.Containers) == 0 {
+				return ""
+			}
+			return d.Spec.Template.Spec.Containers[0].Image
+		}(),
+	}, nil
 }

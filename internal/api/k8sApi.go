@@ -313,10 +313,91 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				ListPodsHandler(c, svc)
 			})
 
+			// 删除指定 Pod（控制器会重建）
+			clusters.DELETE("/:id/pods/:namespace/:name", func(c *gin.Context) {
+				DeletePodHandler(c, svc)
+			})
+
+			// 滚动重启 Deployment
+			clusters.POST("/:id/deployments/:name/restart", func(c *gin.Context) {
+				RestartDeploymentHandler(c, svc)
+			})
+
+			// 读 Deployment 状态（验证重启是否生效）
+			clusters.GET("/:id/deployments/:name", func(c *gin.Context) {
+				GetDeploymentHandler(c, svc)
+			})
+
 			// 删除集群
 			clusters.DELETE("/:id", func(c *gin.Context) {
 				DeleteClusterHandler(c, svc)
 			})
 		}
 	}
+}
+
+// DeletePodHandler 删除指定 Pod（控制器会重建，等于重启这个副本）
+func DeletePodHandler(c *gin.Context, svc *service.K8SService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	name := c.Param("name")
+	if name == "" {
+		types.Error(c, http.StatusBadRequest, "pod name is required")
+		return
+	}
+	namespace := c.Param("namespace")
+	if namespace == "" {
+		namespace = c.DefaultQuery("namespace", "default")
+	}
+
+	if err := svc.DeletePod(uint(id), namespace, name); err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, map[string]interface{}{"deleted": name, "namespace": namespace})
+}
+
+// RestartDeploymentHandler 滚动重启 Deployment（打 restartedAt 注解）
+func RestartDeploymentHandler(c *gin.Context, svc *service.K8SService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	name := c.Param("name")
+	if name == "" {
+		types.Error(c, http.StatusBadRequest, "deployment name is required")
+		return
+	}
+	namespace := c.DefaultQuery("namespace", "default")
+
+	stamp, err := svc.RestartDeployment(uint(id), namespace, name)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, map[string]interface{}{
+		"deployment": name, "namespace": namespace, "restarted_at": stamp,
+	})
+}
+
+// GetDeploymentHandler 读 Deployment 状态（重启验证用）
+func GetDeploymentHandler(c *gin.Context, svc *service.K8SService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	name := c.Param("name")
+	namespace := c.DefaultQuery("namespace", "default")
+
+	d, err := svc.GetDeployment(uint(id), namespace, name)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, d)
 }
