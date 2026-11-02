@@ -40,9 +40,14 @@ func NewK8sClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, tok
 		}
 	}
 
-	// 根据SkipVerify字段决定是否跳过证书验证
+	// 根据SkipVerify字段决定是否跳过证书验证。
+	// 注意：client-go 不允许 Insecure=true 与 CAData 同时存在（会报
+	// "specifying a root certificates file with the insecure flag is not allowed"），
+	// 所以跳过验证时必须把 CAData 清掉。
 	if skipVerify {
 		config.TLSClientConfig.Insecure = true
+		config.TLSClientConfig.CAData = nil
+		config.TLSClientConfig.CAFile = ""
 	}
 
 	return kubernetes.NewForConfig(config)
