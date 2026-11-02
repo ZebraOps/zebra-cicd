@@ -48,7 +48,11 @@ func CreateApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 // @Failure 500 {object} map[string]string
 // @Router /api/applications [get]
 func ListApplicationsHandler(c *gin.Context, svc *service.ApplicationService) {
-	repoIDStr := c.Query("id")
+	// 兼容两种写法：?repo_id=（与报错文案一致）和 ?id=（历史行为）
+	repoIDStr := c.Query("repo_id")
+	if repoIDStr == "" {
+		repoIDStr = c.Query("id")
+	}
 	if repoIDStr == "" {
 		types.Error(c, http.StatusBadRequest, "repo_id is required")
 		return
