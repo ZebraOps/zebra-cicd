@@ -1,7 +1,9 @@
 package core
 
 import (
+	"encoding/base64"
 	"path/filepath"
+	"strings"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -13,6 +15,25 @@ type K8sClient struct {
 	config *rest.Config
 }
 
+// normalizeCertData 兼容两种输入：
+//  1. kubeconfig 里导出的 base64（"LS0tLS1CRUdJTi..."）
+//  2. 已经解码过的 PEM 文本（"-----BEGIN CERTIFICATE-----"）
+// ZebraCICD 的落库字段是文本，前端/接口拿到的多半是 base64，直接塞进 CertData 会报
+// "tls: failed to find any PEM data in certificate input"。
+func normalizeCertData(v string) []byte {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.Contains(trimmed, "-----BEGIN") {
+		return []byte(trimmed)
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(trimmed); err == nil && strings.Contains(string(decoded), "-----BEGIN") {
+		return decoded
+	}
+	return []byte(trimmed)
+}
+
 // NewK8sClientFromClusterConfig 根据集群配置创建K8s客户端
 func NewK8sClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, token string, skipVerify bool) (*kubernetes.Clientset, error) {
 	var config *rest.Config
@@ -22,9 +43,9 @@ func NewK8sClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, tok
 		config = &rest.Config{
 			Host: apiServer,
 			TLSClientConfig: rest.TLSClientConfig{
-				CAData:   []byte(caCert),
-				CertData: []byte(clientCert),
-				KeyData:  []byte(clientKey),
+				CAData:   normalizeCertData(caCert),
+				CertData: normalizeCertData(clientCert),
+				KeyData:  normalizeCertData(clientKey),
 			},
 			BearerToken: token,
 		}
@@ -33,9 +54,9 @@ func NewK8sClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, tok
 		config = &rest.Config{
 			Host: apiServer,
 			TLSClientConfig: rest.TLSClientConfig{
-				CAData:   []byte(caCert),
-				CertData: []byte(clientCert),
-				KeyData:  []byte(clientKey),
+				CAData:   normalizeCertData(caCert),
+				CertData: normalizeCertData(clientCert),
+				KeyData:  normalizeCertData(clientKey),
 			},
 		}
 	}
