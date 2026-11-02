@@ -32,6 +32,20 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 
 | 链路追踪     | OpenZipkin（openzipkin/zipkin-go）            |
 | API 文档     | Swaggo + Swagger UI                           |
 
+## 🧭 在 ZebraOps 中的位置
+
+发布与执行中枢：连着 GitLab（代码）、Jenkins（流水线）、Harbor/Registry（镜像）、Kubernetes（运行时）、Linux 机器（部署目标）。
+
+**AI 层的接入方式**：小马通过 MCP 调用本服务的 REST 接口完成「看一眼 / 改一下」，每个写操作都套了三道闸：
+
+1. **dry-run**：先算一遍影响，不落库。
+2. **人工审批**：审批单进 `agent_approval`，人批准后才执行。
+3. **Verify + 回滚**：执行后回查真实状态，`rollback_rules.yaml` 白名单字段支持撤回。
+
+写操作验证规则共 **92 条**：strong 38（断言具体值）/ medium 13（用返回 id 回查）/ weak 41（只证明接口通）；3 个明确不可验证（`cicd_servers.exec`、`cicd_k8s.connect`、`cicd_linux_machines.connect`，需要目标机上才看得到结果）。
+
+---
+
 ## 🌳 目录结构
 
 ```text
@@ -181,13 +195,63 @@ kubectl create token zebra-sa --duration=87600h
 - 新增 API 已更新 Swagger 注释并执行 `swag init`
 - 关键业务逻辑有单元测试覆盖
 
-如有问题请在 [Issues](https://github.com/ZebraOps/ZebraCICD/issues) 提交。
+如有问题请在 [Issues](https://gitlab.com/zebra-ops/zebra-cicd/issues) 提交。
 
 ## 💬 联系方式
 
 - 邮箱：iamnumachen@gmail.com
-- GitHub Issue：[提交问题](https://github.com/ZebraOps/ZebraCICD/issues/new)
+- GitHub Issue：[提交问题](https://gitlab.com/zebra-ops/zebra-cicd/issues/new)
 
 ## 📄 License
 
 [MIT](LICENSE)
+
+## 🧪 测试与质量现状
+
+- **无 Go 单元测试**。`go build ./...` 必须通过（`GOTMPDIR` 指向本地临时目录，Windows 下偶发权限问题）。
+- 写操作验证规则有守护测试：`ZebraAgent/tests/test_verify_coverage.py`（每条写操作必须有规则或明确标注不可验证）。
+- 真实链路验证：kind 集群（context `kind-zebra`）上做过删 Pod、Deployment 滚动重启、改应用（`/readyz` → `/healthz`）等端到端演练，含审批与回滚。
+
+## ⚠️ 已知限制
+
+- **3 个写操作不可验证**（exec / connect 类），只能靠人看。
+- **41 条 weak 验证**：只证明「接口通了」，没证明「结果对了」。
+- **Jenkins 集成强依赖网络可达**，超时/凭据错误都表现为笼统的 500。
+- **无并发控制**：两个审批单同时改同一个应用，后执行的覆盖前者。
+
+---
+
+## 🔐 凭据与配置
+
+本仓库**不含任何真实凭据**：
+
+- `.env` / `deploy/local/stack.env` 已从版本库移除并加入 `.gitignore`，只保留 `.env.example` / `stack.env.example` 模板。
+- 配置文件（`config/configs.yaml`）中的 `DatabaseURL`、`JWTSecret`、`JenkinsPass`、`GitLabToken`、`redis.password` 等字段已清空，一律由环境变量注入。
+- 需要本地运行时：`cp .env.example .env` 后填自己的值。
+
+| 变量 | 用途 |
+|---|---|
+| `SECRET_KEY` / `ZEBRA_GW_APP_JWTSECRET` | JWT 签名密钥，RBAC 与 Gateway 必须一致 |
+| `PG_*` / `ZEBRA_APP_DATABASEURL` | PostgreSQL 连接 |
+| `ZEBRA_APP_JENKINSPASS`、`ZEBRA_APP_GITLABTOKEN` | 外部系统凭据 |
+
+> 历史提交里可能仍残留早期明文口令。仓库为私有，但**建议轮换** Jenkins / GitLab / PG 口令，并把轮换后的值只放在本地 `.env`。
+
+## 🔗 相关仓库
+
+平台按仓库拆分，均托管在私有 GitLab（ZebraOps 组）：
+
+| 仓库 | 角色 |
+|---|---|
+| [ZebraAdmin](https://gitlab.com/zebra-ops/zebra-admin) | 前端控制台 |
+| [ZebraGateway](https://gitlab.com/zebra-ops/zebra-gateway) | API 网关（鉴权 + 反向代理） |
+| [ZebraRBAC](https://gitlab.com/zebra-ops/zebra-rbac) | 身份与权限中心 |
+| [ZebraCICD](https://gitlab.com/zebra-ops/zebra-cicd) | 发布 / K8s 执行中枢 |
+| [ZebraRAG](https://gitlab.com/zebra-ops/zebra-rag) | 知识库与检索 |
+| [ZebraAgent](https://gitlab.com/zebra-ops/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
+
+## 📚 文档
+
+- 设计系统与前端规范：`DESIGN.md`
+- 平台总览、AI Native 改造记录、运维手册：Notion「ZebraOps」空间
+- 本机落地笔记（含踩坑记录）：Obsidian vault `NumaStudio/300_Engineering/zebra-ops/`

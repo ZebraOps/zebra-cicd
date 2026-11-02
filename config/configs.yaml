@@ -1,12 +1,12 @@
 app:
   Port: 4123
-  DatabaseURL: "postgres://postgres:postgres123@192.168.192.87:5432/postgres?sslmode=disable"
-  GitLabToken: "xnfDCyU84vye7hUpsXL3"
+  DatabaseURL: ""   # 由环境变量 ZEBRA_APP_DATABASEURL 注入
+  GitLabToken: ""   # 由环境变量 ZEBRA_APP_GITLABTOKEN 注入
   GitLabURL: "https://git.example.com"
   HarborURL: "registry.cn-shanghai.aliyuncs.com"
   JenkinsURL: "http://192.168.192.87:8081/"
   JenkinsUser: "jenkins"
-  JenkinsPass: "11b897a827d20d9984eeda5f4f2f1430c0"
+  JenkinsPass: ""   # 由环境变量 ZEBRA_APP_JENKINSPASS 注入
   WorkerPeriod: "5m"
   SecretsPath: "/etc/secrets"
 
