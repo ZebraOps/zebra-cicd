@@ -1,0 +1,213 @@
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// ---------- GitLab ----------
+
+func TestGitLabGetBranches(t *testing.T) {
+	t.Run("成功并转义项目路径", func(t *testing.T) {
+		var gotEscapedPath, gotToken, gotMethod string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotEscapedPath = r.URL.EscapedPath()
+			gotToken = r.Header.Get("PRIVATE-TOKEN")
+			gotMethod = r.Method
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `[{"name":"main"},{"name":"release/1.0"}]`)
+		}))
+		defer srv.Close()
+
+		branches, err := NewGitLabClient(srv.URL, "tok-123").GetBranches("group/repo")
+		if err != nil {
+			t.Fatalf("期望成功，实际错误: %v", err)
+		}
+		// url.PathEscape("group/repo") == "group%2Frepo"，斜杠必须保持编码，否则 GitLab 会按两种路径解析
+		const wantPath = "/api/v4/projects/group%2Frepo/repository/branches"
+		if gotEscapedPath != wantPath {
+			t.Errorf("请求路径 = %q, want %q", gotEscapedPath, wantPath)
+		}
+		if gotToken != "tok-123" {
+			t.Errorf("PRIVATE-TOKEN = %q, want tok-123", gotToken)
+		}
+		if gotMethod != http.MethodGet {
+			t.Errorf("method = %q, want GET", gotMethod)
+		}
+		if len(branches) != 2 || branches[0].Name != "main" || branches[1].Name != "release/1.0" {
+			t.Fatalf("分支 = %+v", branches)
+		}
+	})
+
+	t.Run("未配置 token 时不发 PRIVATE-TOKEN", func(t *testing.T) {
+		var hasToken bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hasToken = r.Header.Get("PRIVATE-TOKEN") != ""
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `[]`)
+		}))
+		defer srv.Close()
+
+		if _, err := NewGitLabClient(srv.URL, "").GetBranches("1"); err != nil {
+			t.Fatalf("期望成功，实际错误: %v", err)
+		}
+		if hasToken {
+			t.Error("未配置 token 时不应携带 PRIVATE-TOKEN")
+		}
+	})
+
+	t.Run("404 透传状态码与响应体", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"404 Project Not Found"}`)
+		}))
+		defer srv.Close()
+
+		_, err := NewGitLabClient(srv.URL, "tok").GetBranches("group/missing")
+		if err == nil {
+			t.Fatal("期望错误，实际为 nil")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "gitlab API error: status=404") {
+			t.Errorf("错误 = %q, 应包含 status=404", msg)
+		}
+		if !strings.Contains(msg, "404 Project Not Found") {
+			t.Errorf("错误 = %q, 应包含响应体", msg)
+		}
+		if !strings.Contains(msg, "/api/v4/projects/group%2Fmissing/repository/branches") {
+			t.Errorf("错误 = %q, 应包含请求 URL", msg)
+		}
+	})
+
+	t.Run("响应不是 JSON 数组", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"message":"ok"}`)
+		}))
+		defer srv.Close()
+
+		_, err := NewGitLabClient(srv.URL, "tok").GetBranches("1")
+		const wantPrefix = "failed to decode response: "
+		if err == nil || !strings.HasPrefix(err.Error(), wantPrefix) {
+			t.Fatalf("错误 = %v, want 前缀 %q", err, wantPrefix)
+		}
+	})
+}
+
+func TestGitLabGetProject(t *testing.T) {
+	t.Run("成功解析项目地址", func(t *testing.T) {
+		var gotEscapedPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotEscapedPath = r.URL.EscapedPath()
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"path_with_namespace":"zebra/zebra-cicd","name":"zebra-cicd",`+
+				`"ssh_url_to_repo":"git@gitlab:zebra/zebra-cicd.git",`+
+				`"http_url_to_repo":"https://gitlab/zebra/zebra-cicd.git","description":"ci"}`)
+		}))
+		defer srv.Close()
+
+		p, err := NewGitLabClient(srv.URL, "tok").GetProject("zebra/zebra-cicd")
+		if err != nil {
+			t.Fatalf("期望成功，实际错误: %v", err)
+		}
+		if gotEscapedPath != "/api/v4/projects/zebra%2Fzebra-cicd" {
+			t.Errorf("请求路径 = %q", gotEscapedPath)
+		}
+		if p.Path != "zebra/zebra-cicd" || p.Name != "zebra-cicd" {
+			t.Errorf("项目 = %+v", p)
+		}
+		if p.HTTPURLToRepo != "https://gitlab/zebra/zebra-cicd.git" {
+			t.Errorf("HTTPURLToRepo = %q", p.HTTPURLToRepo)
+		}
+	})
+
+	t.Run("403 错误", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"403 Forbidden"}`)
+		}))
+		defer srv.Close()
+
+		_, err := NewGitLabClient(srv.URL, "tok").GetProject("1")
+		if err == nil || !strings.Contains(err.Error(), "gitlab API error: status=403") {
+			t.Fatalf("错误 = %v, want 包含 status=403", err)
+		}
+	})
+}
+
+func TestGitLabGetTags(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/api/v4/projects/9/repository/tags" {
+			t.Errorf("请求路径 = %q", r.URL.EscapedPath())
+		}
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `[{"name":"v1.0.0"},{"name":"v1.1.0"}]`)
+	}))
+	defer srv.Close()
+
+	tags, err := NewGitLabClient(srv.URL, "tok").GetTags("9")
+	if err != nil {
+		t.Fatalf("期望成功，实际错误: %v", err)
+	}
+	if len(tags) != 2 || tags[0].Name != "v1.0.0" || tags[1].Name != "v1.1.0" {
+		t.Fatalf("tags = %+v", tags)
+	}
+}
+
+// ---------- Harbor ----------
+
+func TestHarborGetImageTags(t *testing.T) {
+	t.Run("扁平化多个 artifact 的 tag", func(t *testing.T) {
+		var gotEscapedPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotEscapedPath = r.URL.EscapedPath()
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `[{"tags":[{"name":"1.0"},{"name":"1.1"}]},{"tags":[{"name":"2.0"}]}]`)
+		}))
+		defer srv.Close()
+
+		tags, err := NewHarborClient(srv.URL).GetImageTags("zebra", "calc-api")
+		if err != nil {
+			t.Fatalf("期望成功，实际错误: %v", err)
+		}
+		const wantPath = "/api/v2.0/projects/zebra/repositories/calc-api/artifacts"
+		if gotEscapedPath != wantPath {
+			t.Errorf("请求路径 = %q, want %q", gotEscapedPath, wantPath)
+		}
+		if len(tags) != 3 {
+			t.Fatalf("tag 数 = %d, want 3 (%+v)", len(tags), tags)
+		}
+		want := []string{"1.0", "1.1", "2.0"}
+		for i, name := range want {
+			if tags[i].Name != name {
+				t.Errorf("tags[%d] = %q, want %q", i, tags[i].Name, name)
+			}
+		}
+	})
+
+	t.Run("响应格式错误", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `not-json`)
+		}))
+		defer srv.Close()
+
+		if _, err := NewHarborClient(srv.URL).GetImageTags("zebra", "calc-api"); err == nil {
+			t.Fatal("期望 json 解析错误，实际为 nil")
+		}
+	})
+
+	t.Run("服务不可达", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		url := srv.URL
+		srv.Close() // 关闭后再请求，模拟 Harbor 不可达
+
+		_, err := NewHarborClient(url).GetImageTags("zebra", "calc-api")
+		if err == nil {
+			t.Fatal("期望连接错误，实际为 nil")
+		}
+	})
+}

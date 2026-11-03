@@ -1,0 +1,27 @@
+# ZebraCICD CI：静态检查 + 单元测试。单元测试不连 PG / 不连 kind / 不连 Jenkins。
+stages:
+  - verify
+
+.go-base:
+  image: golang:1.22
+  cache:
+    key: go-$CI_COMMIT_REF_SLUG
+    paths:
+      - .gocache/
+  variables:
+    GOCACHE: "$CI_PROJECT_DIR/.gocache"
+    GOFLAGS: "-mod=readonly"
+
+vet:
+  extends: .go-base
+  stage: verify
+  script:
+    - go version
+    - go vet ./...
+
+test:
+  extends: .go-base
+  stage: verify
+  script:
+    - go build ./...
+    - go test ./... -count=1
