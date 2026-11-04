@@ -568,6 +568,24 @@ func (s *DeployService) applyService(clientset *kubernetes.Clientset, obj *unstr
 	return err
 }
 
+// replaceImageTag 只为镜像引用换 tag，保留 registry 端口与 digest 的语义。
+//
+// 原来的写法是 strings.Split(image, ":")[0] + ":" + tag，把三个东西全弄坏了：
+//   - 带端口的 registry：registry:5000/zebra/api:1.0 -> registry:20241104
+//   - digest 引用：        api@sha256:deadbeef      -> api@sha256:20241104
+//   - 无 tag 的镜像：      api                      -> api:tag（这条是唯一正确的）
+// 判定规则：只有「最后一个 / 之后」的冒号才是 tag 分隔符；@ 之后一律是 digest，先剥掉。
+func replaceImageTag(image, tag string) string {
+	name := image
+	if i := strings.Index(name, "@"); i >= 0 {
+		name = name[:i] // 去掉 digest
+	}
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i] // 去掉旧 tag（冒号必须在最后一段才算 tag）
+	}
+	return name + ":" + tag
+}
+
 // applyDeployment 使用 Server-Side Apply 部署 Deployment
 func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *unstructured.Unstructured, task *model.DeployTask) error {
 	// 转换为 Deployment 对象
@@ -579,12 +597,7 @@ func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *un
 	// 更新镜像标签
 	for i := range deployment.Spec.Template.Spec.Containers {
 		container := &deployment.Spec.Template.Spec.Containers[i]
-		if strings.Contains(container.Image, ":") {
-			imageParts := strings.Split(container.Image, ":")
-			container.Image = fmt.Sprintf("%s:%s", imageParts[0], task.ImageTag)
-		} else {
-			container.Image = fmt.Sprintf("%s:%s", container.Image, task.ImageTag)
-		}
+		container.Image = replaceImageTag(container.Image, task.ImageTag)
 	}
 
 	var replicas int32
@@ -613,16 +626,34 @@ func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *un
 				return corev1apply.ContainerPort().WithContainerPort(p.ContainerPort)
 			})
 
-			envFrom := lo.Map(c.EnvFrom, func(e corev1.EnvFromSource, index int) *corev1apply.EnvFromSourceApplyConfiguration {
-				optional := false
-				if e.ConfigMapRef.Optional != nil {
-					optional = *e.ConfigMapRef.Optional
+			// envFrom 有两个来源：configMapRef 和 secretRef，二者互斥。
+			// 原实现无条件解引用 e.ConfigMapRef，遇到 secretRef 直接 nil pointer panic。
+			envFrom := make([]*corev1apply.EnvFromSourceApplyConfiguration, 0, len(c.EnvFrom))
+			for _, e := range c.EnvFrom {
+				switch {
+				case e.ConfigMapRef != nil:
+					optional := false
+					if e.ConfigMapRef.Optional != nil {
+						optional = *e.ConfigMapRef.Optional
+					}
+					envFrom = append(envFrom, corev1apply.EnvFromSource().
+						WithConfigMapRef(corev1apply.ConfigMapEnvSource().
+							WithName(e.ConfigMapRef.Name).
+							WithOptional(optional)))
+				case e.SecretRef != nil:
+					optional := false
+					if e.SecretRef.Optional != nil {
+						optional = *e.SecretRef.Optional
+					}
+					envFrom = append(envFrom, corev1apply.EnvFromSource().
+						WithSecretRef(corev1apply.SecretEnvSource().
+							WithName(e.SecretRef.Name).
+							WithOptional(optional)))
+				default:
+					// 两个 ref 都为 nil 是非法声明，跳过而不是 panic
+					continue
 				}
-				configMapRef := corev1apply.ConfigMapEnvSource().
-					WithName(e.ConfigMapRef.Name).
-					WithOptional(optional)
-				return corev1apply.EnvFromSource().WithConfigMapRef(configMapRef)
-			})
+			}
 
 			return corev1apply.Container().
 				WithName(c.Name).
@@ -716,7 +747,7 @@ func (s *DeployService) generateJobConfig(template *model.BuildTemplate, targetB
 				<hudson.model.StringParameterDefinition>
 					<name>Tag</name>
 					<description>Image tag/version</description>
-					<defaultValue></defaultValue>
+					<defaultValue>%s</defaultValue>
 					<trim>false</trim>
 				</hudson.model.StringParameterDefinition>
 			</parameterDefinitions>
@@ -739,9 +770,27 @@ func (s *DeployService) generateJobConfig(template *model.BuildTemplate, targetB
 	</definition>
 	<triggers/>
 	<disabled>false</disabled>
-</flow-definition>`, targetBranch, repoURL, tag, escapedPipeline)
+</flow-definition>`,
+		escapeXMLText(template.Name), // description：模板/应用名
+		escapeXMLText(targetBranch),  // TARGET_BRANCH 默认值
+		escapeXMLText(repoURL),       // Repo_URL 默认值
+		escapeXMLText(tag),           // Tag 默认值
+		escapedPipeline,              // Groovy 脚本
+	)
 
 	return config
+}
+
+// escapeXMLText 转义文本节点里的 XML 元字符（不是 CDATA 转义）。
+// 分支名、仓库 URL、模板名都可能含 & 或尖括号，不转义会渲染出非法 XML，Jenkins 直接拒收。
+func escapeXMLText(content string) string {
+	return strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
+		"\"", "&quot;",
+		"'", "&apos;",
+	).Replace(content)
 }
 
 // ✅ XML 转义函数
