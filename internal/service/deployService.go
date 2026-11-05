@@ -82,7 +82,7 @@ func NewDeployService(db *gorm.DB, cfg *config.Config, queueClient *queue.Client
 }
 
 func (s *DeployService) CreateTask(t *model.DeployTask) error {
-	t.Status = "PENDING"
+	t.Status = TaskStatusPending
 	t.ImageTag = time.Now().Format("20060102150405")
 
 	if err := s.db.Create(t).Error; err != nil {
@@ -100,47 +100,47 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 	}
 
 	// 幂等保护：已成功则跳过（Asynq 重试时不重复执行）
-	if task.Status == "SUCCESS" {
+	if task.Status == TaskStatusSuccess {
 		return nil
 	}
 
 	// 1. 开始构建阶段
-	s.updateTaskStatus(taskID, "BUILDING", "开始Jenkins构建流程")
+	s.updateTaskStatus(taskID, TaskStatusBuilding, "开始Jenkins构建流程")
 
 	// 2. 触发Jenkins构建
 	buildResult, err := s.triggerJenkinsBuild(&task)
 	if err != nil {
-		s.updateTaskStatus(taskID, "FAILED", fmt.Sprintf("Jenkins构建失败: %v", err))
+		s.updateTaskStatus(taskID, TaskStatusFailed, fmt.Sprintf("Jenkins构建失败: %v", err))
 		return err
 	}
 
 	// 3. 等待构建完成
 	if !s.waitForJenkinsBuild(ctx, buildResult.JobName, buildResult.BuildNumber) {
-		s.updateTaskStatus(taskID, "FAILED", "Jenkins构建失败或超时")
+		s.updateTaskStatus(taskID, TaskStatusFailed, "Jenkins构建失败或超时")
 		return fmt.Errorf("jenkins build failed or timed out: job=%s build=%d", buildResult.JobName, buildResult.BuildNumber)
 	}
 
 	// 4. 开始推送阶段
-	s.updateTaskStatus(taskID, "PUSHING", "开始推送镜像到Harbor")
+	s.updateTaskStatus(taskID, TaskStatusPushing, "开始推送镜像到Harbor")
 	log.S().Infof("pushing image: project=%s name=%s tag=%s", task.HarborProject, task.ImageName, task.ImageTag)
 
 	// 5. 验证镜像推送
 	if !s.verifyImageInHarbor(task.HarborProject, task.ImageName, task.ImageTag) {
-		s.updateTaskStatus(taskID, "FAILED", "Harbor镜像验证失败")
+		s.updateTaskStatus(taskID, TaskStatusFailed, "Harbor镜像验证失败")
 		return fmt.Errorf("harbor image not found: %s/%s:%s", task.HarborProject, task.ImageName, task.ImageTag)
 	}
 
 	// 6. 开始部署阶段
-	s.updateTaskStatus(taskID, "DEPLOYING", "开始部署到K8s集群")
+	s.updateTaskStatus(taskID, TaskStatusDeploying, "开始部署到K8s集群")
 
 	// 7. 部署到K8s
 	if err := s.deployToK8s(&task); err != nil {
-		s.updateTaskStatus(taskID, "FAILED", fmt.Sprintf("K8s部署失败: %v", err))
+		s.updateTaskStatus(taskID, TaskStatusFailed, fmt.Sprintf("K8s部署失败: %v", err))
 		return err
 	}
 
 	// 8. 部署成功
-	s.updateTaskStatus(taskID, "SUCCESS", "部署成功完成")
+	s.updateTaskStatus(taskID, TaskStatusSuccess, "部署成功完成")
 	return nil
 }
 
@@ -695,20 +695,45 @@ func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *un
 	return nil
 }
 
-// updateTaskStatus 更新任务状态
+// updateTaskStatus 更新任务状态（状态机的唯一写入口）。
+// 写库前先读取当前状态并校验迁移（见 task_status.go）；非法迁移只记错误、不落库，
+// 避免出现「SUCCESS 之后被改回 BUILDING」这类脏状态。
 func (s *DeployService) updateTaskStatus(taskID uint, status, message string) {
+	from := s.currentTaskStatus(taskID)
+	s.applyTaskStatus(taskID, from, status, message)
+}
+
+// currentTaskStatus 尽力读取任务当前状态。读取失败返回空串，
+// 空串在 validateTaskStatusTransition 中按宽松策略放行（不能因为读不到就把流水线卡死）。
+func (s *DeployService) currentTaskStatus(taskID uint) string {
+	var t model.DeployTask
+	if err := s.db.Select("status").First(&t, taskID).Error; err != nil {
+		log.S().Warnf("Task %d: 读取当前状态失败，跳过状态迁移校验: %v", taskID, err)
+		return ""
+	}
+	return t.Status
+}
+
+// applyTaskStatus 校验 from -> status 迁移并落库，返回是否写入。
+func (s *DeployService) applyTaskStatus(taskID uint, from, status, message string) bool {
+	if err := validateTaskStatusTransition(from, status); err != nil {
+		log.S().Errorf("Task %d: 拒绝更新状态 (%s): %v", taskID, message, err)
+		return false
+	}
+
 	now := time.Now()
 	updates := map[string]interface{}{
 		"status":     status,
 		"updated_at": now,
 	}
 
-	if status == "SUCCESS" || status == "FAILED" {
+	if status == TaskStatusSuccess || status == TaskStatusFailed {
 		updates["finished_at"] = now
 	}
 
 	s.db.Model(&model.DeployTask{}).Where("id = ?", taskID).Updates(updates)
-	log.S().Infof("Task %d: %s - %s", taskID, status, message)
+	log.S().Infof("Task %d: %s -> %s - %s", taskID, from, status, message)
+	return true
 }
 
 // GetTask 根据ID获取部署任务
