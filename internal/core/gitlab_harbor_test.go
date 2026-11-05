@@ -211,3 +211,82 @@ func TestHarborGetImageTags(t *testing.T) {
 		}
 	})
 }
+
+// TestGitLabGetTags_HTTPStatusError 覆盖 C7：tag 接口必须校验状态码。
+// 401/500 的响应体可能恰好能解码成空数组，原实现会返回 err=nil, tags=[]，
+// 调用方于是把「鉴权失败」当成「仓库没有 tag」。
+func TestGitLabGetTags_HTTPStatusError(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{"401 鉴权失败", http.StatusUnauthorized, `{"message":"401 Unauthorized"}`, "status=401"},
+		{"500 服务异常", http.StatusInternalServerError, `{"message":"500 Internal Server Error"}`, "status=500"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			tags, err := NewGitLabClient(srv.URL, "tok").GetTags("9")
+			if err == nil {
+				t.Fatalf("期望错误，实际为 nil（tags=%+v）", tags)
+			}
+			if tags != nil {
+				t.Errorf("错误分支应返回 nil tags，实际 %+v", tags)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("错误 = %q, 应包含 %q", err.Error(), tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), "/api/v4/projects/9/repository/tags") {
+				t.Errorf("错误 = %q, 应包含请求 URL", err.Error())
+			}
+		})
+	}
+}
+
+// TestHarborGetImageTags_HTTPStatusError 覆盖 C7：Harbor artifacts 接口必须校验状态码。
+func TestHarborGetImageTags_HTTPStatusError(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{"401 鉴权失败", http.StatusUnauthorized, `{"errors":[{"code":"UNAUTHORIZED"}]}`, "status=401"},
+		{"403 无权限", http.StatusForbidden, `{"errors":[{"code":"DENIED"}]}`, "status=403"},
+		{"500 服务异常", http.StatusInternalServerError, `internal error`, "status=500"},
+		// 404 必须是错误：原先会解码成空列表，被误报为「镜像未推送」
+		{"404 仓库不存在", http.StatusNotFound, `{"errors":[{"code":"NOT_FOUND"}]}`, "status=404"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			tags, err := NewHarborClient(srv.URL).GetImageTags("zebra", "calc-api")
+			if err == nil {
+				t.Fatalf("期望错误，实际为 nil（tags=%+v）", tags)
+			}
+			if tags != nil {
+				t.Errorf("错误分支应返回 nil tags，实际 %+v", tags)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("错误 = %q, 应包含 %q", err.Error(), tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), "/api/v2.0/projects/zebra/repositories/calc-api/artifacts") {
+				t.Errorf("错误 = %q, 应包含请求 URL", err.Error())
+			}
+		})
+	}
+}

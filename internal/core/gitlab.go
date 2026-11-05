@@ -94,6 +94,14 @@ func (g *GitLabClient) GetTags(projectPath string) ([]types.Tag, error) {
 	}
 	defer resp.Body.Close()
 
+	// 与 GetBranches/GetProject 保持一致：非 2xx 必须返回错误。
+	// 原实现直接解码响应体，401/500 时要么解码失败、要么得到空 tag 列表，
+	// 上层会把「GitLab 鉴权失败」当成「仓库没有 tag」。
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("gitlab API error: status=%d, url=%s, body=%s", resp.StatusCode, u, string(body))
+	}
+
 	var tags []types.Tag
 	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
 		return nil, err

@@ -53,6 +53,17 @@ func TestVerifyImageInHarbor(t *testing.T) {
 			tag:  "20241104123045",
 			want: false,
 		},
+		{
+			// C7：401 现在会以带状态码的 error 暴露，不能再被当成「标签列表为空」静默吞掉。
+			// 验证结果仍是 false（无法确认镜像存在），但错误必须能被上层看到。
+			name: "Harbor 鉴权失败 401",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(w, `{"errors":[{"code":"UNAUTHORIZED"}]}`)
+			},
+			tag:  "20241104123045",
+			want: false,
+		},
 	}
 
 	for _, tc := range cases {
