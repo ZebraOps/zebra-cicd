@@ -594,6 +594,14 @@ func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *un
 		return fmt.Errorf("failed to convert unstructured object to Deployment: %v", err)
 	}
 
+	// 模板里没写 spec.selector 时，k8s 侧本来就无法创建 Deployment；
+	// 原实现直接解引用 deployment.Spec.Selector 会 nil pointer panic，把模板错误变成进程崩溃。
+	// 这里提前拒绝并给出可定位的错误（任务状态会落成 FAILED + 明确的失败原因）。
+	if deployment.Spec.Selector == nil {
+		return fmt.Errorf("Deployment %s/%s 模板缺少 spec.selector：Deployment 必须显式声明选择器（matchLabels 或 matchExpressions）",
+			deployment.Namespace, deployment.Name)
+	}
+
 	// 更新镜像标签
 	for i := range deployment.Spec.Template.Spec.Containers {
 		container := &deployment.Spec.Template.Spec.Containers[i]
