@@ -392,6 +392,10 @@ func GetDeploymentHandler(c *gin.Context, svc *service.K8SService) {
 		return
 	}
 	name := c.Param("name")
+	if name == "" {
+		types.Error(c, http.StatusBadRequest, "deployment name is required")
+		return
+	}
 	namespace := c.DefaultQuery("namespace", "default")
 
 	d, err := svc.GetDeployment(uint(id), namespace, name)

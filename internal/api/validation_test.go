@@ -231,3 +231,39 @@ func TestGetClusterByIDHandler_InvalidID(t *testing.T) {
 		t.Fatalf("body = %+v", got)
 	}
 }
+
+// TestGetDeploymentHandler_Validation 覆盖 C6：deployment 名与 cluster id 的前置校验。
+// 校验发生在 svc 调用之前，svc 传 nil 即可。
+func TestGetDeploymentHandler_Validation(t *testing.T) {
+	cases := []struct {
+		name        string
+		params      gin.Params
+		wantMessage string
+	}{
+		{
+			name:        "cluster id 非法",
+			params:      gin.Params{{Key: "id", Value: "abc"}, {Key: "name", Value: "calc-api"}},
+			wantMessage: "invalid id format",
+		},
+		{
+			name:        "deployment 名为空",
+			params:      gin.Params{{Key: "id", Value: "1"}},
+			wantMessage: "deployment name is required",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w := newGinContext(http.MethodGet, "/api/k8s/clusters/1/deployments/x", "", tc.params)
+			GetDeploymentHandler(c, nil)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("HTTP = %d, want 200", w.Code)
+			}
+			got := decodeError(t, w)
+			if got.Code != http.StatusBadRequest || got.Message != tc.wantMessage {
+				t.Fatalf("body = %+v, want code=400 message=%q", got, tc.wantMessage)
+			}
+		})
+	}
+}
