@@ -173,10 +173,14 @@ func (l *CICDConfigLoader) LoadRedisAddr(defaultValue string) string {
 }
 
 // LoadRedisPassword 加载 Redis 密码
+// 与其他 Load* 语义保持一致：Nacos 未配置或值为空串时回落默认值。
+// 原实现只判断 config != nil，空字段会直接返回 ""，把既定默认密码覆盖成空。
 func (l *CICDConfigLoader) LoadRedisPassword(defaultValue string) string {
-	if l.config != nil {
+	if l.config != nil && l.config.Redis.Password != "" {
+		l.logger.Info("✓ 从 Nacos YAML 加载 Redis 密码成功")
 		return l.config.Redis.Password
 	}
+	l.logger.Warn("从 Nacos 加载 Redis 密码失败，使用默认值")
 	return defaultValue
 }
 

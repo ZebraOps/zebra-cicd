@@ -111,6 +111,43 @@ func TestConfigPrecedence_EmptyFieldFallsBack(t *testing.T) {
 	if got := empty.LoadJenkinsURL("https://jenkins.default"); got != "https://jenkins.default" {
 		t.Fatalf("LoadJenkinsURL = %q, want 默认值", got)
 	}
+	// C8：Redis 密码与其余 Load* 语义一致，空字段必须回落默认值
+	if got := empty.LoadRedisAddr("127.0.0.1:6379"); got != "127.0.0.1:6379" {
+		t.Fatalf("LoadRedisAddr = %q, want 默认值", got)
+	}
+	if got := empty.LoadRedisPassword("default-redis-pass"); got != "default-redis-pass" {
+		t.Fatalf("LoadRedisPassword = %q, want 默认值 default-redis-pass", got)
+	}
+	if got := empty.LoadJenkinsPassword("default-pass"); got != "default-pass" {
+		t.Fatalf("LoadJenkinsPassword = %q, want 默认值", got)
+	}
+}
+
+// TestLoadRedisPassword 覆盖 C8 的三种情形：有配置用配置、配置为空用默认、无配置用默认。
+func TestLoadRedisPassword(t *testing.T) {
+	withPass := &CICDConfig{}
+	withPass.Redis.Password = "redis-pass"
+
+	cases := []struct {
+		name string
+		cfg  *CICDConfig
+		def  string
+		want string
+	}{
+		{name: "Nacos 配置了密码", cfg: withPass, def: "default-pass", want: "redis-pass"},
+		{name: "Nacos 密码为空串", cfg: &CICDConfig{}, def: "default-pass", want: "default-pass"},
+		{name: "未加载到 Nacos 配置", cfg: nil, def: "default-pass", want: "default-pass"},
+		{name: "默认值本身为空（无密码 Redis）", cfg: &CICDConfig{}, def: "", want: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &CICDConfigLoader{logger: zap.NewNop(), config: tc.cfg}
+			if got := l.LoadRedisPassword(tc.def); got != tc.want {
+				t.Fatalf("LoadRedisPassword = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestLoadAllConfigs(t *testing.T) {
