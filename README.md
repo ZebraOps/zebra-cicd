@@ -18,6 +18,30 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 
 - **结构化日志**：Zap + Lumberjack，支持 JSON 格式日志及自动轮转
 - **接口文档**：Swagger UI，访问 `/docs`
 
+## 📌 两个容易踩的规则（2026-11 修复）
+
+**1. 部署时只替换镜像 tag，不改动 registry 端口与 digest**
+
+| 输入 | 新 tag | 结果 |
+|---|---|---|
+| `zebra/api:1.0` | `20241104` | `zebra/api:20241104` |
+| `registry:5000/zebra/api:1.0` | `20241104` | `registry:5000/zebra/api:20241104` |
+| `api@sha256:deadbeef` | `20241104` | `api:20241104`（digest 先剥掉） |
+
+判定规则：`@` 之后是 digest 先剥；只有**最后一个 `/` 之后**的冒号才算 tag 分隔符。
+旧实现用 `strings.Split(image, ":")[0]`，把带端口 registry 改成了 `registry:20241104`，会拉错镜像。
+
+**2. Jenkins Job 的三个参数默认值分别对应分支 / 仓库 / tag**
+
+| 参数 | 默认值来源 |
+|---|---|
+| `TARGET_BRANCH` | 构建分支 |
+| `Repo_URL` | 仓库地址 |
+| `Tag` | 镜像 tag |
+
+旧实现 Sprintf 参数整体错位一格（描述拿到分支、`TARGET_BRANCH` 拿到仓库 URL），
+且模板里 `Tag` 的 `defaultValue` 根本没有占位符。值里的 `&`、尖括号现在会做 XML 文本转义。
+
 ## 🛠️ 技术栈
 
 | 类别         | 组件                                          |
