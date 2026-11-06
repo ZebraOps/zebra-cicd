@@ -271,6 +271,13 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 	existingDeployment.Description = req.Description
 	existingDeployment.BuildTemplateID = req.BuildTemplateID
 	existingDeployment.DeploymentTemplateID = req.DeploymentTemplateID
+	// 这几个字段以前没被 copy：改「构建源」或「目标集群」保存后看似成功，实际没落库。
+	if req.BuildSource != "" {
+		existingDeployment.BuildSource = req.BuildSource
+	}
+	existingDeployment.PlatformCredentialID = req.PlatformCredentialID
+	existingDeployment.K8sClusterID = req.K8sClusterID
+	existingDeployment.K8sNamespace = req.K8sNamespace
 
 	if err := s.deployRepo.Update(existingDeployment); err != nil {
 		return nil, err

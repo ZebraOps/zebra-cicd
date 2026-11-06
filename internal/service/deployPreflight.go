@@ -31,6 +31,11 @@ type DeployPreflight struct {
 	DeploymentTemplateID   uint   `json:"deployment_template_id"`
 	DeploymentTemplateName string `json:"deployment_template_name"`
 
+	// 部署目标（来自部署配置；表单里可以覆盖）
+	K8sClusterID   uint   `json:"k8s_cluster_id"`
+	K8sClusterName string `json:"k8s_cluster_name"`
+	K8sNamespace   string `json:"k8s_namespace"`
+
 	HarborProject  string `json:"harbor_project"`
 	ImageName      string `json:"image_name"`
 	DeploymentName string `json:"deployment_name"`
@@ -134,6 +139,23 @@ func (s *DeployService) ResolvePreflight(appID, envID uint) (*DeployPreflight, e
 	} else {
 		pre.ConfigID = cfg.ID
 		pre.BuildSource = cfg.BuildSource
+		pre.K8sNamespace = cfg.K8sNamespace
+		if cfg.K8sClusterID != nil && *cfg.K8sClusterID > 0 {
+			pre.K8sClusterID = *cfg.K8sClusterID
+			var cluster model.K8SCluster
+			if err := s.db.First(&cluster, *cfg.K8sClusterID).Error; err == nil {
+				name := cluster.Name
+				if cluster.Environment != "" {
+					name = cluster.Name + " [" + cluster.Environment + "]"
+				}
+				pre.K8sClusterName = name
+			} else {
+				pre.Blockers = append(pre.Blockers,
+					fmt.Sprintf("部署配置指定的 K8s 集群（ID %d）不存在，请重新选择", *cfg.K8sClusterID))
+			}
+		} else {
+			pre.Warnings = append(pre.Warnings, "部署配置没有指定 K8s 集群，发布时需要手动选择")
+		}
 	}
 
 	// 构建模板 / Jenkins 任务名

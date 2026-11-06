@@ -36,11 +36,6 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, "ProjectID（应用） 与 EnvID（环境）必填")
 		return
 	}
-	if req.K8sClusterID == 0 {
-		types.Error(c, http.StatusBadRequest, "K8sClusterID is required")
-		return
-	}
-
 	// 先解析发布参数，调用方显式传了就以调用方为准（高级场景），没传就用配置里的值。
 	pre, err := svc.ResolvePreflight(req.ProjectID, req.EnvID)
 	if err != nil {
@@ -53,6 +48,17 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	if req.K8sClusterID == 0 {
+		req.K8sClusterID = pre.K8sClusterID
+	}
+	if req.K8sClusterID == 0 {
+		types.Error(c, http.StatusBadRequest,
+			"K8s 集群未指定：部署配置里没配，请求里也没给，请先选择集群")
+		return
+	}
+	if req.K8sNamespace == "" {
+		req.K8sNamespace = pre.K8sNamespace
+	}
 	if req.JenkinsJobName == "" {
 		req.JenkinsJobName = pre.JenkinsJobName
 	}

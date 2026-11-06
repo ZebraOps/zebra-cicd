@@ -54,6 +54,10 @@ type ApplicationDeploymentRequest struct {
 	Description          string `gorm:"type:text;comment:描述" json:"description"`
 	BuildTemplateID      *uint  `gorm:"comment:构建模板ID" json:"build_template_id"`
 	DeploymentTemplateID *uint  `gorm:"comment:部署模板ID" json:"deployment_template_id"`
+	// 部署目标：同一应用在不同环境发到不同集群/命名空间，是运维常态，
+	// 所以这两个必须跟着「应用 × 环境」走，不能每次发布临时手选。
+	K8sClusterID *uint  `gorm:"comment:K8s集群ID" json:"k8s_cluster_id"`
+	K8sNamespace string `gorm:"size:100;comment:目标命名空间（留空用集群默认）" json:"k8s_namespace"`
 }
 
 type ApplicationDeploymentResponse struct {

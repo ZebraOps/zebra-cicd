@@ -76,10 +76,13 @@ func TestCreateDeployTaskHandler_Validation(t *testing.T) {
 			wantMessage: "ProjectID（应用） 与 EnvID（环境）必填",
 		},
 		{
-			name:        "缺少 K8sClusterID",
+			// 集群不再强制要求调用方传：部署配置里指定了就用配置里的。
+			// dry-run 下解析不到配置，于是先撞上「配置不完整」这道闸。
+			name:        "集群交给部署配置解析",
 			body:        `{"project_id":1,"env_id":2}`,
 			wantHTTP:    http.StatusBadRequest,
-			wantMessage: "K8sClusterID is required",
+			wantMessage: "发布配置不完整",
+			msgContains: true,
 		},
 		{
 			// 三要素齐了之后会解析「应用 × 环境」的发布参数。dry-run 下一律查不到，
