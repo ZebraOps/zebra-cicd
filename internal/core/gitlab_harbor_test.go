@@ -290,3 +290,74 @@ func TestHarborGetImageTags_HTTPStatusError(t *testing.T) {
 		})
 	}
 }
+
+// TestGetImageTags_FallsBackToRegistryV2 覆盖「仓库不是 Harbor」的场景：
+// 本地栈跑的是 registry:2，没有 /api/v2.0 API；没有这条退路时，
+// 镜像明明推上去了也会被判成「未推送」，发布链路永远卡在验证阶段。
+func TestGetImageTags_FallsBackToRegistryV2(t *testing.T) {
+	var harborAsked, registryAsked bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2.0/projects/zebraops/repositories/todo-service/artifacts":
+			harborAsked = true
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"errors":[{"code":"NOT_FOUND"}]}`)
+		case "/v2/zebraops/todo-service/tags/list":
+			registryAsked = true
+			fmt.Fprint(w, `{"name":"zebraops/todo-service","tags":["v1","20261106144013"]}`)
+		default:
+			t.Errorf("未预期请求: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tags, err := NewHarborClient(srv.URL).GetImageTags("zebraops", "todo-service")
+	if err != nil {
+		t.Fatalf("应走 registry V2 退路成功，实际错误: %v", err)
+	}
+	if !harborAsked || !registryAsked {
+		t.Fatalf("两次都应请求: harbor=%v registry=%v", harborAsked, registryAsked)
+	}
+	if len(tags) != 2 || tags[1].Name != "20261106144013" {
+		t.Fatalf("tags = %+v", tags)
+	}
+}
+
+// TestGetImageTagsRegistryV2_NotFound 确认退路也不通时仍然是「真失败」，
+// 而不是静默返回空列表让上层误判成「镜像未推送」。
+func TestGetImageTagsRegistryV2_NotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	_, err := NewHarborClient(srv.URL).GetImageTags("zebraops", "nope")
+	if err == nil {
+		t.Fatal("两边都 404 时应返回错误")
+	}
+	if !IsHarborNotFound(err) {
+		t.Errorf("应保留 404 语义，实际: %v", err)
+	}
+}
+
+// TestNewHarborClient_NormalizesBaseURL 覆盖配置写法的容错：
+// ZEBRA_APP_HARBORURL 常写成 zebra-registry:5000（无 scheme），
+// 不补协议时 net/http 会把主机名当 scheme，报 unsupported protocol scheme。
+func TestNewHarborClient_NormalizesBaseURL(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		fmt.Fprint(w, `{"tags":["v1"]}`)
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	if _, err := NewHarborClient(host).GetImageTagsViaRegistryAPI("p", "r"); err != nil {
+		t.Fatalf("无 scheme 的地址应能用，实际: %v", err)
+	}
+	if gotPath != "/v2/p/r/tags/list" {
+		t.Errorf("请求路径 = %q", gotPath)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -40,12 +41,55 @@ type HarborClient struct {
 }
 
 func NewHarborClient(baseURL string) *HarborClient {
+	// 配置里常写成 zebra-registry:5000（没有 scheme），直接拼进 URL 会被
+	// net/http 当成 scheme=http 之外的东西，报错长这样：
+	//   Get "zebra-registry:5000/api/v2.0/...": unsupported protocol scheme "zebra-registry"
+	// 这里统一补默认协议：本地 registry:2 只开 HTTP，生产接 Harbor 时配置里显式写 https://。
+	if baseURL != "" && !strings.Contains(baseURL, "://") {
+		baseURL = "http://" + baseURL
+	}
 	return &HarborClient{
-		baseURL: baseURL,
+		baseURL: strings.TrimRight(baseURL, "/"),
 		client: &http.Client{
 			Timeout: 15 * time.Second,
 		},
 	}
+}
+
+// GetImageTagsViaRegistryAPI 用 Docker Registry V2 协议取 tag 列表。
+//
+// 本地栈里跑的是 registry:2（不是 Harbor），它没有 /api/v2.0/... 接口，
+// 但同样能回答「这个 tag 推没推上去」——/v2/{name}/tags/list。
+// 没有这条退路时，只要镜像仓库不是 Harbor，发布链路就永远卡在「镜像验证失败」。
+func (h *HarborClient) GetImageTagsViaRegistryAPI(project, repository string) ([]HarborTag, error) {
+	u := fmt.Sprintf("%s/v2/%s/%s/tags/list", h.baseURL, project, repository)
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("registry 请求构造失败: url=%s, err=%v", u, err)
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, &HarborStatusError{StatusCode: resp.StatusCode, URL: u, Body: string(body)}
+	}
+
+	var payload struct {
+		Tags []string `json:"tags"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+
+	tags := make([]HarborTag, 0, len(payload.Tags))
+	for _, t := range payload.Tags {
+		tags = append(tags, HarborTag{Name: t})
+	}
+	return tags, nil
 }
 
 type HarborTag struct {
@@ -70,7 +114,16 @@ func (h *HarborClient) GetImageTags(project, repository string) ([]HarborTag, er
 	// 这里必须把非 2xx 变成带状态码的错误，让调用方区分「查不到」和「查不了」。
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, &HarborStatusError{StatusCode: resp.StatusCode, URL: u, Body: string(body)}
+		statusErr := &HarborStatusError{StatusCode: resp.StatusCode, URL: u, Body: string(body)}
+
+		// 404 = 这个端点上根本没有 Harbor API（本地栈跑的是 registry:2），
+		// 换 Docker Registry V2 协议再问一次：镜像推没推上去，registry 自己最清楚。
+		if resp.StatusCode == http.StatusNotFound {
+			if tags, regErr := h.GetImageTagsViaRegistryAPI(project, repository); regErr == nil {
+				return tags, nil
+			}
+		}
+		return nil, statusErr
 	}
 
 	var data []struct {

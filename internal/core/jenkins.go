@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ZebraOps/ZebraCICD/pkg/log"
@@ -25,6 +27,14 @@ type JenkinsClient struct {
 	password string
 	client   *http.Client
 	config   JenkinsConfig
+
+	// CSRF crumb 缓存。Jenkins 默认开启 CSRF 保护：所有 POST（createItem /
+	// buildWithParameters）不带 crumb 会被直接 403，而且响应是 HTML 页面，
+	// 看起来像「权限不足」，很容易误判成账号没权限。
+	crumbMu        sync.Mutex
+	crumbField     string
+	crumbValue     string
+	crumbFetchedAt time.Time
 }
 
 type JenkinsBuildResult struct {
@@ -41,11 +51,15 @@ type JenkinsBuildStatus struct {
 
 // NewJenkinsClient 创建新的Jenkins客户端
 func NewJenkinsClient(baseURL, username, password string) *JenkinsClient {
+	// 必须带 cookie jar：Jenkins 的 CSRF crumb 是绑定在会话上的，
+	// 只发 crumb 头、不保留 JSESSIONID，仍然会返回
+	// 「No valid crumb was included in the request」——这点很容易踩。
+	jar, _ := cookiejar.New(nil)
 	return &JenkinsClient{
 		baseURL:  baseURL,
 		username: username,
 		password: password,
-		client:   &http.Client{Timeout: 30 * time.Second},
+		client:   &http.Client{Timeout: 30 * time.Second, Jar: jar},
 		config: JenkinsConfig{
 			BuildWaitTimeout: 2 * time.Minute,
 			PollInterval:     5 * time.Second,
@@ -58,6 +72,54 @@ func NewJenkinsClientWithConfig(baseURL, username, password string, config Jenki
 	jc := NewJenkinsClient(baseURL, username, password)
 	jc.config = config
 	return jc
+}
+
+// crumb 取 Jenkins 的 CSRF token（缓存 10 分钟）。
+// Jenkins 2.x 默认开启 CSRF：POST 不带 crumb 一律 403。
+func (jc *JenkinsClient) crumb() (string, string) {
+	jc.crumbMu.Lock()
+	defer jc.crumbMu.Unlock()
+
+	if jc.crumbValue != "" && time.Since(jc.crumbFetchedAt) < 10*time.Minute {
+		return jc.crumbField, jc.crumbValue
+	}
+
+	req, err := http.NewRequest("GET", jc.baseURL+"/crumbIssuer/api/json", nil)
+	if err != nil {
+		return "", ""
+	}
+	req.SetBasicAuth(jc.username, jc.password)
+
+	resp, err := jc.client.Do(req)
+	if err != nil {
+		log.S().Warnf("获取 Jenkins crumb 失败（继续尝试不带 crumb）: %v", err)
+		return "", ""
+	}
+	defer resp.Body.Close()
+
+	// 404/403 = Jenkins 关闭了 CSRF 保护或该账号无权限，此时不带 crumb 也能工作
+	if resp.StatusCode != http.StatusOK {
+		return "", ""
+	}
+
+	var payload struct {
+		Crumb             string `json:"crumb"`
+		CrumbRequestField string `json:"crumbRequestField"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		log.S().Warnf("解析 Jenkins crumb 失败: %v", err)
+		return "", ""
+	}
+
+	jc.crumbField, jc.crumbValue, jc.crumbFetchedAt = payload.CrumbRequestField, payload.Crumb, time.Now()
+	return jc.crumbField, jc.crumbValue
+}
+
+// withCrumb 给 POST 请求补上 CSRF 头。
+func (jc *JenkinsClient) withCrumb(req *http.Request) {
+	if field, value := jc.crumb(); field != "" && value != "" {
+		req.Header.Set(field, value)
+	}
 }
 
 // Authenticate 测试基本认证是否有效
@@ -125,6 +187,7 @@ func (jc *JenkinsClient) CreateJob(jobName, configXML string) error {
 	}
 	req.SetBasicAuth(jc.username, jc.password)
 	req.Header.Set("Content-Type", "application/xml")
+	jc.withCrumb(req)
 
 	resp, err := jc.client.Do(req)
 	if err != nil {
@@ -170,6 +233,7 @@ func (jc *JenkinsClient) BuildJob(jobName string, params map[string]string) (*Je
 	}
 	req.SetBasicAuth(jc.username, jc.password)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	jc.withCrumb(req)
 
 	resp, err := jc.client.Do(req)
 	if err != nil {

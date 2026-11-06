@@ -194,6 +194,12 @@ func TestCreateJobHTTP(t *testing.T) {
 			var gotOK bool
 
 			jc := newTestJenkinsClient(t, func(w http.ResponseWriter, r *http.Request) {
+				// crumb 是 CreateJob 之前的额外 GET，不能污染对这个接口本身的断言
+				if r.Method == http.MethodGet && r.URL.Path == "/crumbIssuer/api/json" {
+					w.WriteHeader(http.StatusOK)
+					fmt.Fprint(w, `{"crumb":"abc123","crumbRequestField":"Jenkins-Crumb"}`)
+					return
+				}
 				gotMethod = r.Method
 				gotPath = r.URL.Path
 				gotRawQuery = r.URL.RawQuery
@@ -329,7 +335,14 @@ func TestBuildJob(t *testing.T) {
 
 		jc := newTestJenkinsClient(t, func(w http.ResponseWriter, r *http.Request) {
 			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/crumbIssuer/api/json":
+				// CSRF crumb：Jenkins 默认开启，POST 不带它会 403
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprint(w, `{"crumb":"abc123","crumbRequestField":"Jenkins-Crumb"}`)
 			case r.Method == http.MethodPost && r.URL.Path == "/job/app-job/buildWithParameters":
+				if got := r.Header.Get("Jenkins-Crumb"); got != "abc123" {
+					t.Errorf("buildWithParameters 未带 CSRF crumb，实际 %q", got)
+				}
 				gotContentType = r.Header.Get("Content-Type")
 				_ = r.ParseForm()
 				gotForm = r.PostForm
