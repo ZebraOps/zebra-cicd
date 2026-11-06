@@ -28,6 +28,16 @@ type DeployTask struct {
 	// 用户只能看到「失败」两个字，不知道该去查 Jenkins、Harbor 还是 K8s。
 	Message string `gorm:"type:text;comment:最近一次状态说明（失败原因）" json:"message"`
 
+	// Changes 记录这次部署实际改动了哪些 K8s 资源（JSON 数组）。
+	// 用户问「这次发了什么」时，光看状态 SUCCESS 没有意义。
+	Changes string `gorm:"type:text;comment:部署改动的资源(JSON)" json:"changes"`
+
+	// RollbackFrom 非 0 表示这是一次回滚，值是「回到的那个任务」的 id。
+	RollbackFrom uint `gorm:"index;comment:回滚来源任务ID" json:"rollback_from"`
+
+	// SkipBuild 为 true 时不触发 Jenkins：回滚复用已构建好的镜像。
+	SkipBuild bool `gorm:"comment:跳过构建(回滚)" json:"skip_build"`
+
 	// JenkinsBuildNumber 记录本次发布会话对应的 Jenkins 构建号。
 	// 没有它就没法去 Jenkins 取 console 日志，页面上的「构建日志」也打不开。
 	JenkinsBuildNumber int `gorm:"comment:Jenkins构建号" json:"jenkins_build_number"`

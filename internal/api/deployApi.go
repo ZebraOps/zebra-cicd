@@ -251,6 +251,64 @@ func getDeployPreflightHandler(c *gin.Context, svc *service.DeployService) {
 	types.Success(c, pre)
 }
 
+// GetPreviousSuccessHandler 查同一应用+环境下本任务之前的最近一个成功版本
+// @Summary 上一个成功版本（回滚目标）
+// @Tags deploys
+// @Produce json
+// @Param id path int true "任务ID"
+// @Success 200 {object} types.Response{data=model.DeployTask}
+// @Router /api/deploys/{id}/previous-success [get]
+func getPreviousSuccessHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	prev, err := svc.PreviousSuccessFor(uint(id))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, prev) // 没有则返回 null，前端据此隐藏回滚按钮
+}
+
+// RollbackDeployTaskHandler 一键回滚：用源任务（或它的上一个成功版本）的镜像重新部署
+// @Summary 回滚到指定任务（或它的上一成功版本）
+// @Tags deploys
+// @Produce json
+// @Param id path int true "任务ID"
+// @Param target query string false "target=previous 时回滚到上一个成功版本"
+// @Success 200 {object} types.Response{data=model.DeployTask}
+// @Router /api/deploys/{id}/rollback [post]
+func rollbackDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+
+	sourceID := uint(id)
+	if c.Query("target") == "previous" {
+		prev, e := svc.PreviousSuccessFor(uint(id))
+		if e != nil {
+			types.Error(c, http.StatusBadRequest, e.Error())
+			return
+		}
+		if prev == nil {
+			types.Error(c, http.StatusBadRequest, "找不到更早的成功版本，无法回滚")
+			return
+		}
+		sourceID = prev.ID
+	}
+
+	task, err := svc.RollbackTask(sourceID)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, task)
+}
+
 // RegisterDeployRoutes 注册部署相关路由
 func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 	g := r.Group("/api/deploys")
@@ -272,6 +330,14 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		// 任务详情页的时间线
 		g.GET("/:id/events", func(c *gin.Context) {
 			getDeployTaskEventsHandler(c, svc)
+		})
+
+		// 查看上一个成功版本 / 一键回滚
+		g.GET("/:id/previous-success", func(c *gin.Context) {
+			getPreviousSuccessHandler(c, svc)
+		})
+		g.POST("/:id/rollback", func(c *gin.Context) {
+			rollbackDeployTaskHandler(c, svc)
 		})
 
 		// 发布前参数解析（应用 + 环境 → Jenkins/模板/镜像）

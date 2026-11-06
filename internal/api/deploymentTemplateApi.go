@@ -34,6 +34,8 @@ func CreateDeploymentTemplateHandler(c *gin.Context, svc *service.DeploymentTemp
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	req.Creator = currentUserName(c)
+	req.Updater = req.Creator
 	if err := svc.CreateDeploymentTemplate(&req); err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -186,6 +188,7 @@ func UpdateDeploymentTemplateHandler(c *gin.Context, svc *service.DeploymentTemp
 	if req.Status != "" {
 		existingTemplate.Status = req.Status
 	}
+	// 修改人一律记成当前登录用户；创建人保持创建时的那个人
 	if req.Updater != "" {
 		existingTemplate.Updater = req.Updater
 	}

@@ -167,7 +167,6 @@ func TestInt32Ptr(t *testing.T) {
 	}
 }
 
-
 func TestReplaceImageTag(t *testing.T) {
 	cases := []struct {
 		name  string

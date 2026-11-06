@@ -29,6 +29,9 @@ func CreateBuildTemplateHandler(c *gin.Context, svc *service.BuildTemplateServic
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 创建人由服务端按登录身份写入，前端传什么都不认领（避免手填/伪造）
+	req.Creator = currentUserName(c)
+	req.Updater = req.Creator
 	if err := svc.CreateTemplate(&req); err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -148,9 +151,7 @@ func UpdateBuildTemplateHandler(c *gin.Context, svc *service.BuildTemplateServic
 	if req.Language != "" {
 		existingTemplate.Language = req.Language
 	}
-	if req.Creator != "" {
-		existingTemplate.Creator = req.Creator
-	}
+	// 创建人不可改；修改人一律记成当前登录用户
 	if req.Updater != "" {
 		existingTemplate.Updater = req.Updater
 	}

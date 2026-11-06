@@ -230,7 +230,7 @@ func (s *K8SService) GetDeployment(clusterID uint, namespace, name string) (map[
 		"updated":      d.Status.UpdatedReplicas,
 		"available":    d.Status.AvailableReplicas,
 		"restarted_at": restartedAt,
-		"image":        func() string {
+		"image": func() string {
 			if len(d.Spec.Template.Spec.Containers) == 0 {
 				return ""
 			}

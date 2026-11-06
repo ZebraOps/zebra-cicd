@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -87,11 +88,29 @@ func NewDeployService(db *gorm.DB, cfg *config.Config, queueClient *queue.Client
 	}
 }
 
+// resolveImageTag 决定本次发布用的镜像 tag。
+//
+// 回滚任务沿用源任务构建好的 tag（重新生成就会指向不存在的镜像）；
+// 正常发布用当前时间戳，保证每次发布都是独立镜像。
+func resolveImageTag(t *model.DeployTask) {
+	if t.ImageTag == "" {
+		t.ImageTag = time.Now().Format("20060102150405")
+	}
+}
+
 func (s *DeployService) CreateTask(t *model.DeployTask) error {
 	t.Status = TaskStatusPending
-	t.ImageTag = time.Now().Format("20060102150405")
+	resolveImageTag(t)
 	// 建单即给一句说明，列表里不会出现「状态 PENDING、原因空白」的行
-	t.Message = "任务已创建，排队等待执行"
+	if t.SkipBuild {
+		if t.RollbackFrom > 0 {
+			t.Message = fmt.Sprintf("回滚任务已创建：回到任务 #%d 的镜像 %s（跳过构建）", t.RollbackFrom, t.ImageTag)
+		} else {
+			t.Message = fmt.Sprintf("任务已创建：沿用镜像 %s（跳过构建）", t.ImageTag)
+		}
+	} else {
+		t.Message = "任务已创建，排队等待执行"
+	}
 
 	if err := s.db.Create(t).Error; err != nil {
 		return err
@@ -323,29 +342,35 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 		return nil
 	}
 
-	// 1. 开始构建阶段
-	s.updateTaskStatus(taskID, TaskStatusBuilding, "开始Jenkins构建流程")
+	if task.SkipBuild {
+		// 回滚：镜像已经在 Harbor 里，直接从「推送验证」继续，不碰 Jenkins
+		s.updateTaskStatus(taskID, TaskStatusBuilding,
+			fmt.Sprintf("回滚：跳过 Jenkins 构建，沿用镜像 tag %s", task.ImageTag))
+	} else {
+		// 1. 开始构建阶段
+		s.updateTaskStatus(taskID, TaskStatusBuilding, "开始Jenkins构建流程")
 
-	// 2. 触发Jenkins构建
-	buildResult, err := s.triggerJenkinsBuild(&task)
-	if err != nil {
-		s.updateTaskStatus(taskID, TaskStatusFailed, fmt.Sprintf("Jenkins构建失败: %v", err))
-		return err
-	}
+		// 2. 触发Jenkins构建
+		buildResult, err := s.triggerJenkinsBuild(&task)
+		if err != nil {
+			s.updateTaskStatus(taskID, TaskStatusFailed, fmt.Sprintf("Jenkins构建失败: %v", err))
+			return err
+		}
 
-	// C19：构建号必须落库，否则页面上的「构建日志」无从取起
-	// （Jenkins 的 console 是按 job + buildNumber 取）。
-	// 写失败不影响主流程，但要记日志——不然用户点「查看日志」会莫名说没有日志。
-	if err := s.db.Model(&model.DeployTask{}).Where("id = ?", taskID).
-		Update("jenkins_build_number", buildResult.BuildNumber).Error; err != nil {
-		log.S().Errorf("Task %d: 记录 Jenkins 构建号失败（job=%s #%d）: %v",
-			taskID, buildResult.JobName, buildResult.BuildNumber, err)
-	}
+		// C19：构建号必须落库，否则页面上的「构建日志」无从取起
+		// （Jenkins 的 console 是按 job + buildNumber 取）。
+		// 写失败不影响主流程，但要记日志——不然用户点「查看日志」会莫名说没有日志。
+		if err := s.db.Model(&model.DeployTask{}).Where("id = ?", taskID).
+			Update("jenkins_build_number", buildResult.BuildNumber).Error; err != nil {
+			log.S().Errorf("Task %d: 记录 Jenkins 构建号失败（job=%s #%d）: %v",
+				taskID, buildResult.JobName, buildResult.BuildNumber, err)
+		}
 
-	// 3. 等待构建完成
-	if !s.waitForJenkinsBuild(ctx, buildResult.JobName, buildResult.BuildNumber) {
-		s.updateTaskStatus(taskID, TaskStatusFailed, "Jenkins构建失败或超时")
-		return fmt.Errorf("jenkins build failed or timed out: job=%s build=%d", buildResult.JobName, buildResult.BuildNumber)
+		// 3. 等待构建完成
+		if !s.waitForJenkinsBuild(ctx, buildResult.JobName, buildResult.BuildNumber) {
+			s.updateTaskStatus(taskID, TaskStatusFailed, "Jenkins构建失败或超时")
+			return fmt.Errorf("jenkins build failed or timed out: job=%s build=%d", buildResult.JobName, buildResult.BuildNumber)
+		}
 	}
 
 	// 4. 开始推送阶段
@@ -564,6 +589,9 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 
 	documents := strings.Split(processedContent, "---")
 
+	// 记录这次实际动了哪些资源：用户问「这次发了什么」时，只给一个 SUCCESS 不够
+	changes := make([]ResourceChange, 0, len(documents))
+
 	for _, doc := range documents {
 		doc = strings.TrimSpace(doc)
 		if doc == "" {
@@ -577,6 +605,9 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 
 		// ✅ 关键：在这里统一转换所有 key
 		rawObj = s.convertMapToStringKey(rawObj).(map[string]interface{})
+		// yaml.v2 会把端口之类的数字解析成 int，而 k8s 的 DeepCopyJSONValue 只认 int64/float64，
+		// 带着 int 往下走会在 apply/深拷贝时 panic。过一次 JSON 往返把类型收敛成 JSON 原生类型。
+		rawObj = toJSONCompatibleMap(rawObj)
 
 		kind := s.safeExtractValue(rawObj, "kind")
 		if kind == "" {
@@ -600,21 +631,60 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 			}
 			log.S().Infof("Applied ConfigMap: %s/%s", ns, name)
 		case "Deployment":
+			ns := s.extractValueFromMetadata(rawObj, "namespace")
+			if ns == "" {
+				ns = task.K8sNamespace
+			}
+			name := s.extractValueFromMetadata(rawObj, "name")
+			afterImage := deploymentImageFrom(obj)
+			beforeImage, exists := snapshotDeployment(clientset, ns, name)
+
 			if err := s.applyDeployment(clientset, obj, task); err != nil {
 				return err
 			}
-			log.S().Infof("Applied Deployment")
+			action := "created"
+			if exists {
+				action = "updated"
+			}
+			changes = append(changes, ResourceChange{
+				Kind: "Deployment", Namespace: ns, Name: name,
+				Action: action, Before: beforeImage, After: afterImage,
+			})
+			log.S().Infof("Applied Deployment %s/%s (%s → %s)", ns, name, beforeImage, afterImage)
 		case "Service":
+			ns := s.extractValueFromMetadata(rawObj, "namespace")
+			if ns == "" {
+				ns = task.K8sNamespace
+			}
+			name := s.extractValueFromMetadata(rawObj, "name")
 			if err := s.applyService(clientset, obj); err != nil {
 				return err
 			}
-			log.S().Infof("Applied Service")
+			changes = append(changes, ResourceChange{
+				Kind: "Service", Namespace: ns, Name: name, Action: "applied",
+			})
+			log.S().Infof("Applied Service %s/%s", ns, name)
 		default:
 			log.S().Warnf("Unsupported resource type: %s", kind)
 		}
 	}
 
+	s.recordTaskChanges(task, changes)
 	return nil
+}
+
+// toJSONCompatibleMap 把任意 YAML 结构收敛成 JSON 原生类型（map[string]interface{} / []interface{} /
+// float64 / string / bool / nil）。k8s 的 unstructured 深拷贝只认这些类型。
+func toJSONCompatibleMap(in map[string]interface{}) map[string]interface{} {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return in
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return in
+	}
+	return out
 }
 
 // convertMapToStringKey 递归将所有 map 的 interface{} key 转为 string
