@@ -163,6 +163,54 @@ func (s *DeployService) GetTaskEvents(taskID uint) ([]model.DeployTaskEvent, err
 	return events, nil
 }
 
+// repoForTask 解析任务对应的仓库。
+//
+// 历史遗留：DeployTask.ProjectID 在前后端含义不一致——前端下拉框传的是「应用 id」，
+// 而 pipeline 一直把它当「仓库 id」用。两者恰好相等时看不出问题，不等时就会
+// 用错仓库（拉错代码、触发错 Jenkins job），而且不会报错。
+// 现在统一：先按「应用」解析（应用上有 repo_id），解析不到再退回按仓库 id，
+// 保证老任务照样能跑。
+func (s *DeployService) repoForTask(task *model.DeployTask) (model.Repo, error) {
+	var app model.Application
+	if err := s.db.First(&app, task.ProjectID).Error; err == nil && app.RepoID > 0 {
+		var repo model.Repo
+		if err := s.db.First(&repo, app.RepoID).Error; err == nil {
+			return repo, nil
+		}
+		log.S().Warnf("Task %d: 应用 %d 指向的仓库 %d 不存在，退回按仓库 id 解析", task.ID, app.ID, app.RepoID)
+	}
+
+	var repo model.Repo
+	if err := s.db.First(&repo, task.ProjectID).Error; err != nil {
+		return repo, fmt.Errorf("failed to get repo: %v", err)
+	}
+	return repo, nil
+}
+
+// repoForTaskWithTemplates 带构建模板预加载（triggerJenkinsBuild 用）
+func (s *DeployService) repoForTaskWithTemplates(task *model.DeployTask) (model.Repo, error) {
+	repo, err := s.repoForTask(task)
+	if err != nil {
+		return repo, err
+	}
+	if err := s.db.Preload("Templates").First(&repo, repo.ID).Error; err != nil {
+		return repo, fmt.Errorf("failed to load repo templates: %v", err)
+	}
+	return repo, nil
+}
+
+// repoForTaskWithDeploymentTemplates 带部署模板预加载（deployToK8s 用）
+func (s *DeployService) repoForTaskWithDeploymentTemplates(task *model.DeployTask) (model.Repo, error) {
+	repo, err := s.repoForTask(task)
+	if err != nil {
+		return repo, err
+	}
+	if err := s.db.Preload("DeploymentTemplates").First(&repo, repo.ID).Error; err != nil {
+		return repo, fmt.Errorf("failed to load deployment templates: %v", err)
+	}
+	return repo, nil
+}
+
 // Redeploy 以一条历史任务为模板，重新建一条新任务并排队。
 //
 // 为什么不直接重跑原任务：发布是有审计意义的动作，同一条记录被改成第二次执行
@@ -306,10 +354,10 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 
 // triggerJenkinsBuild 触发Jenkins构建
 func (s *DeployService) triggerJenkinsBuild(task *model.DeployTask) (*core.JenkinsBuildResult, error) {
-	// 1. 根据仓库ID获取构建模板
-	var repo model.Repo
-	if err := s.db.Preload("Templates").First(&repo, task.ProjectID).Error; err != nil {
-		return nil, fmt.Errorf("failed to get repo: %v", err)
+	// 1. 解析仓库并拿到构建模板
+	repo, err := s.repoForTaskWithTemplates(task)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(repo.Templates) == 0 {
@@ -320,9 +368,9 @@ func (s *DeployService) triggerJenkinsBuild(task *model.DeployTask) (*core.Jenki
 	buildTemplate := repo.Templates[0]
 
 	// 3. 检查 Jenkins Job 是否存在，不存在则创建
-	jobExists, err := s.jenkins.CheckJobExists(buildTemplate.Name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check job existence: %v", err)
+	jobExists, err2 := s.jenkins.CheckJobExists(buildTemplate.Name)
+	if err2 != nil {
+		return nil, fmt.Errorf("failed to check job existence: %v", err2)
 	}
 
 	if !jobExists {
@@ -419,10 +467,10 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 		return err
 	}
 
-	// 4. 根据仓库ID获取部署模板（通过仓库与部署模板的关联关系）
-	var repo model.Repo
-	if err := s.db.Preload("DeploymentTemplates").First(&repo, task.ProjectID).Error; err != nil {
-		return fmt.Errorf("failed to get repo: %v", err)
+	// 4. 解析仓库并拿到部署模板
+	repo, err := s.repoForTaskWithDeploymentTemplates(task)
+	if err != nil {
+		return err
 	}
 
 	if len(repo.DeploymentTemplates) == 0 {
@@ -456,8 +504,7 @@ func (s *DeployService) getK8sClientByCluster(cluster model.K8SCluster) (*kubern
 func (s *DeployService) renderTemplate(templateContent string, task *model.DeployTask) string {
 	// 获取项目相关信息
 	var projectName string
-	var repo model.Repo
-	if err := s.db.Select("e_name").First(&repo, task.ProjectID).Error; err == nil {
+	if repo, err := s.repoForTask(task); err == nil {
 		projectName = repo.EName
 	} else {
 		projectName = fmt.Sprintf("calc-api-project-%d", task.ProjectID)
@@ -964,7 +1011,6 @@ func (s *DeployService) GetTask(id uint) (*model.DeployTask, error) {
 	}
 	return &t, nil
 }
-
 
 func (s *DeployService) generateJobConfig(template *model.BuildTemplate, targetBranch, repoURL, tag string) string {
 	// 替换换行符并转义反斜杠
