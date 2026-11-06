@@ -73,6 +73,11 @@ func (s *ApplicationService) ListApplicationsByRepoID(repoID uint) ([]model.Appl
 	return s.appRepo.GetApplicationsWithDeploymentCount(repoID)
 }
 
+// ListAllApplications 全部应用服务（发布任务页筛选用，不按仓库过滤）
+func (s *ApplicationService) ListAllApplications() ([]model.ApplicationResponse, error) {
+	return s.appRepo.GetAllApplicationsWithDeploymentCount()
+}
+
 // UpdateApplication 更新应用服务
 func (s *ApplicationService) UpdateApplication(id uint, req *model.ApplicationRequest) (*model.Application, error) {
 	// 获取现有应用服务

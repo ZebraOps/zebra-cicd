@@ -54,7 +54,17 @@ func ListApplicationsHandler(c *gin.Context, svc *service.ApplicationService) {
 		repoIDStr = c.Query("id")
 	}
 	if repoIDStr == "" {
-		types.Error(c, http.StatusBadRequest, "repo_id is required")
+		// 不带 repo_id 就返回全部：发布任务页的「应用」筛选需要跨仓库的全部应用，
+		// 而它并没有仓库上下文。原来这里直接 400，导致下拉框永远是空的。
+		applications, err := svc.ListAllApplications()
+		if err != nil {
+			types.Error(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if applications == nil {
+			applications = []model.ApplicationResponse{}
+		}
+		types.Success(c, applications)
 		return
 	}
 

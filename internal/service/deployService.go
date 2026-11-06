@@ -830,6 +830,13 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 		"message": message,
 	}
 
+	// 开始时间只在「第一次真正开干」时写：PENDING -> BUILDING。
+	// 之前 StartedAt 从来没被赋值，列表里显示 0001-01-01，
+	// 用户没法判断这条任务是刚建的还是挂了半小时。
+	if status == TaskStatusBuilding && from == TaskStatusPending {
+		updates["started_at"] = now
+	}
+
 	if status == TaskStatusSuccess || status == TaskStatusFailed {
 		updates["finished_at"] = now
 	}

@@ -77,6 +77,36 @@ func (r *ApplicationRepository) GetApplicationsWithDeploymentCount(repoID uint) 
 	return responses, nil
 }
 
+// GetAllApplicationsWithDeploymentCount 获取全部应用服务（不按仓库过滤）。
+// 发布任务页的「应用」筛选要给所有应用，而列表接口原来是按 repo_id 强制的，
+// 前端没有仓库上下文时就会 400，下拉框永远是空的（页面上显示 #1）。
+func (r *ApplicationRepository) GetAllApplicationsWithDeploymentCount() ([]model.ApplicationResponse, error) {
+	var applications []model.Application
+	if err := r.db.Order("id DESC").Find(&applications).Error; err != nil {
+		return nil, err
+	}
+
+	responses := make([]model.ApplicationResponse, 0, len(applications))
+	for _, app := range applications {
+		var count int64
+		r.db.Model(&model.ApplicationDeployment{}).Where("application_id = ?", app.ID).Count(&count)
+		responses = append(responses, model.ApplicationResponse{
+			ID:              app.ID,
+			RepoID:          app.RepoID,
+			CName:           app.CName,
+			EName:           app.EName,
+			ListenPort:      app.ListenPort,
+			HealthCheckType: app.HealthCheckType,
+			HealthCheckURL:  app.HealthCheckURL,
+			Description:     app.Description,
+			CreatedAt:       app.CreatedAt,
+			UpdatedAt:       app.UpdatedAt,
+			DeploymentCount: count,
+		})
+	}
+	return responses, nil
+}
+
 // ApplicationDeploymentRepository 应用部署配置Repository
 type ApplicationDeploymentRepository struct {
 	db *gorm.DB
