@@ -391,12 +391,11 @@ func (s *DeployService) triggerJenkinsBuild(task *model.DeployTask) (*core.Jenki
 		return nil, err
 	}
 
-	if len(repo.Templates) == 0 {
-		return nil, fmt.Errorf("no build template found for repo %d", task.ProjectID)
+	// 2. 选构建模板：优先「应用 × 环境」的部署配置，没配才回退仓库第一个
+	buildTemplate, err := s.buildTemplateForTask(task, repo)
+	if err != nil {
+		return nil, err
 	}
-
-	// 2. 获取第一个构建模板（实际业务中可能需要更复杂的逻辑）
-	buildTemplate := repo.Templates[0]
 
 	// 3. 检查 Jenkins Job 是否存在，不存在则创建
 	jobExists, err2 := s.jenkins.CheckJobExists(buildTemplate.Name)
@@ -504,12 +503,11 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 		return err
 	}
 
-	if len(repo.DeploymentTemplates) == 0 {
-		return fmt.Errorf("no deployment template found for repo %d", task.ProjectID)
+	// 5. 选部署模板：优先部署配置，其次仓库第一个
+	deploymentTemplate, err := s.deploymentTemplateForTask(task, repo)
+	if err != nil {
+		return err
 	}
-
-	// 5. 使用第一个部署模板（实际业务中可能需要更复杂的逻辑）
-	deploymentTemplate := repo.DeploymentTemplates[0]
 
 	// 6. 解析模板内容并进行参数替换
 	renderedYAML := s.renderTemplate(deploymentTemplate.Content, task)

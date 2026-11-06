@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ZebraOps/ZebraCICD/config"
+	"github.com/ZebraOps/ZebraCICD/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -45,6 +47,8 @@ func decodeError(t *testing.T, w *httptest.ResponseRecorder) apiError {
 // TestCreateDeployTaskHandler_Validation 覆盖创建部署任务的必填校验顺序。
 // 校验全部发生在 svc 调用之前，因此 svc 传 nil 即可，不触碰数据库。
 func TestCreateDeployTaskHandler_Validation(t *testing.T) {
+	// 现在的契约：只强制「应用 + 环境 + 集群」，Jenkins 任务名/镜像/模板
+	// 都由「应用 × 环境」的部署配置解析，所以那些字段缺失不再在这里报错。
 	cases := []struct {
 		name        string
 		body        string
@@ -63,13 +67,13 @@ func TestCreateDeployTaskHandler_Validation(t *testing.T) {
 			name:        "缺少 ProjectID/EnvID",
 			body:        `{}`,
 			wantHTTP:    http.StatusBadRequest,
-			wantMessage: "ProjectID and EnvID are required",
+			wantMessage: "ProjectID（应用） 与 EnvID（环境）必填",
 		},
 		{
 			name:        "只有 ProjectID 仍缺 EnvID",
 			body:        `{"project_id":1}`,
 			wantHTTP:    http.StatusBadRequest,
-			wantMessage: "ProjectID and EnvID are required",
+			wantMessage: "ProjectID（应用） 与 EnvID（环境）必填",
 		},
 		{
 			name:        "缺少 K8sClusterID",
@@ -78,32 +82,24 @@ func TestCreateDeployTaskHandler_Validation(t *testing.T) {
 			wantMessage: "K8sClusterID is required",
 		},
 		{
-			name:        "缺少 JenkinsJobName",
+			// 三要素齐了之后会解析「应用 × 环境」的发布参数。dry-run 下一律查不到，
+			// 于是走到「配置不完整」分支：宁可拒绝，也不要用空参数建单。
+			name:        "发布配置不完整",
 			body:        `{"project_id":1,"env_id":2,"k8s_cluster_id":3}`,
 			wantHTTP:    http.StatusBadRequest,
-			wantMessage: "JenkinsJobName is required",
-		},
-		{
-			name:        "缺少 HarborProject",
-			body:        `{"project_id":1,"env_id":2,"k8s_cluster_id":3,"jenkins_job_name":"job"}`,
-			wantHTTP:    http.StatusBadRequest,
-			wantMessage: "HarborProject and ImageName are required",
-		},
-		{
-			name:        "缺少 ImageName",
-			body:        `{"project_id":1,"env_id":2,"k8s_cluster_id":3,"jenkins_job_name":"job","harbor_project":"zebra"}`,
-			wantHTTP:    http.StatusBadRequest,
-			wantMessage: "HarborProject and ImageName are required",
+			wantMessage: "发布配置不完整",
+			msgContains: true,
 		},
 	}
+
+	svc := service.NewDeployService(newDryRunDB(t), &config.Config{}, nil)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c, w := newGinContext(http.MethodPost, "/api/deploys", tc.body, nil)
-			createDeployTaskHandler(c, nil)
+			createDeployTaskHandler(c, svc)
 
 			// 统一信封：HTTP 恒 200，业务错误码在 body 的 code 里。
-			// （裸 JSON + HTTP 400 会让前端 axios 拦截器拿不到错误文案）
 			if w.Code != http.StatusOK {
 				t.Fatalf("HTTP = %d, want 200（业务错误走信封）body=%s", w.Code, w.Body.String())
 			}

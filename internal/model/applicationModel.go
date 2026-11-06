@@ -12,6 +12,10 @@ type ApplicationRequest struct {
 	HealthCheckType string `gorm:"size:50;comment:健康检查类型(http/tcp/custom)" json:"health_check_type"`
 	HealthCheckURL  string `gorm:"size:255;comment:健康检查URL" json:"health_check_url"`
 	Description     string `gorm:"type:text;comment:描述" json:"description"`
+	// 发布时用到的镜像信息。之前它们在「创建发布任务」表单里靠人手填，
+	// 每个应用其实固定不变——放到应用上，发布时自动带出，才不会填错。
+	ImageName     string `gorm:"size:255;comment:镜像名称" json:"image_name"`
+	HarborProject string `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
 }
 
 type ApplicationResponse struct {
@@ -23,6 +27,8 @@ type ApplicationResponse struct {
 	HealthCheckType string            `gorm:"size:50;comment:健康检查类型(http/tcp/custom)" json:"health_check_type"`
 	HealthCheckURL  string            `gorm:"size:255;comment:健康检查URL" json:"health_check_url"`
 	Description     string            `gorm:"type:text;comment:描述" json:"description"`
+	ImageName       string            `gorm:"size:255;comment:镜像名称" json:"image_name"`
+	HarborProject   string            `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
 	CreatedAt       timeutil.JSONTime `gorm:"comment:创建时间" json:"created_at"`
 	UpdatedAt       timeutil.JSONTime `gorm:"comment:更新时间" json:"updated_at"`
 	DeploymentCount int64             `json:"deployment_count"` // 部署配置数量

@@ -1,9 +1,9 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"github.com/ZebraOps/ZebraCICD/internal/service"
@@ -30,37 +30,46 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
-	// 验证必需字段
+	// 只强制「应用 + 环境 + 集群」三件事：
+	// Jenkins 任务名、镜像、模板都由「应用 × 环境」的部署配置解析，不该让调用方手填。
 	if req.ProjectID == 0 || req.EnvID == 0 {
-		types.Error(c, http.StatusBadRequest, "ProjectID and EnvID are required")
+		types.Error(c, http.StatusBadRequest, "ProjectID（应用） 与 EnvID（环境）必填")
 		return
 	}
-
 	if req.K8sClusterID == 0 {
 		types.Error(c, http.StatusBadRequest, "K8sClusterID is required")
 		return
 	}
 
+	// 先解析发布参数，调用方显式传了就以调用方为准（高级场景），没传就用配置里的值。
+	pre, err := svc.ResolvePreflight(req.ProjectID, req.EnvID)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !pre.Ready {
+		types.Error(c, http.StatusBadRequest,
+			"发布配置不完整，请先在「应用管理」补齐："+strings.Join(pre.Blockers, "；"))
+		return
+	}
+
 	if req.JenkinsJobName == "" {
-		types.Error(c, http.StatusBadRequest, "JenkinsJobName is required")
-		return
+		req.JenkinsJobName = pre.JenkinsJobName
 	}
-
-	if req.HarborProject == "" || req.ImageName == "" {
-		types.Error(c, http.StatusBadRequest, "HarborProject and ImageName are required")
-		return
+	if req.HarborProject == "" {
+		req.HarborProject = pre.HarborProject
 	}
-
+	if req.ImageName == "" {
+		req.ImageName = pre.ImageName
+	}
 	if req.DeploymentName == "" {
-		req.DeploymentName = fmt.Sprintf("app-%d", req.ProjectID)
+		req.DeploymentName = pre.DeploymentName
 	}
-
+	if req.GitRef == "" {
+		req.GitRef = "main"
+	}
 	if req.K8sNamespace == "" {
 		req.K8sNamespace = "default"
-	}
-
-	if req.GitRef == "" {
-		req.GitRef = "main" // 默认分支
 	}
 
 	if err := svc.CreateTask(&req); err != nil {
@@ -211,6 +220,31 @@ func getDeployTaskLogsHandler(c *gin.Context, svc *service.DeployService) {
 	types.Success(c, gin.H{"log": logText, "source": source})
 }
 
+// GetDeployPreflight 解析「应用 + 环境」对应的发布参数
+// @Summary 发布前参数解析
+// @Description 根据应用与环境解析出 Jenkins 任务、模板、镜像等发布参数，并给出缺失项
+// @Tags deploys
+// @Produce json
+// @Param application_id query int true "应用ID"
+// @Param env_id query int true "环境ID"
+// @Success 200 {object} types.Response{data=service.DeployPreflight}
+// @Router /api/deploys/preflight [get]
+func getDeployPreflightHandler(c *gin.Context, svc *service.DeployService) {
+	appID, err1 := strconv.Atoi(c.Query("application_id"))
+	envID, err2 := strconv.Atoi(c.Query("env_id"))
+	if err1 != nil || err2 != nil || appID <= 0 || envID <= 0 {
+		types.Error(c, http.StatusBadRequest, "application_id 与 env_id 必填且为正整数")
+		return
+	}
+
+	pre, err := svc.ResolvePreflight(uint(appID), uint(envID))
+	if err != nil {
+		types.Error(c, http.StatusNotFound, err.Error())
+		return
+	}
+	types.Success(c, pre)
+}
+
 // RegisterDeployRoutes 注册部署相关路由
 func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 	g := r.Group("/api/deploys")
@@ -232,6 +266,11 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		// 任务详情页的时间线
 		g.GET("/:id/events", func(c *gin.Context) {
 			getDeployTaskEventsHandler(c, svc)
+		})
+
+		// 发布前参数解析（应用 + 环境 → Jenkins/模板/镜像）
+		g.GET("/preflight", func(c *gin.Context) {
+			getDeployPreflightHandler(c, svc)
 		})
 
 		// C18：以历史任务为模板重新发布

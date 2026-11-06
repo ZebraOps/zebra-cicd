@@ -56,6 +56,8 @@ func (s *ApplicationService) CreateApplication(req *model.ApplicationRequest) (*
 		HealthCheckType: app.HealthCheckType,
 		HealthCheckURL:  app.HealthCheckURL,
 		Description:     app.Description,
+		ImageName:       app.ImageName,
+		HarborProject:   app.HarborProject,
 		CreatedAt:       app.CreatedAt,
 		UpdatedAt:       app.UpdatedAt,
 		DeploymentCount: 0,
@@ -99,6 +101,8 @@ func (s *ApplicationService) UpdateApplication(id uint, req *model.ApplicationRe
 	existingApp.HealthCheckType = req.HealthCheckType
 	existingApp.HealthCheckURL = req.HealthCheckURL
 	existingApp.Description = req.Description
+	existingApp.ImageName = req.ImageName
+	existingApp.HarborProject = req.HarborProject
 
 	if err := s.appRepo.Update(existingApp); err != nil {
 		return nil, err

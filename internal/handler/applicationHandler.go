@@ -67,6 +67,8 @@ func (r *ApplicationRepository) GetApplicationsWithDeploymentCount(repoID uint) 
 			HealthCheckType: app.HealthCheckType,
 			HealthCheckURL:  app.HealthCheckURL,
 			Description:     app.Description,
+			ImageName:       app.ImageName,
+			HarborProject:   app.HarborProject,
 			CreatedAt:       app.CreatedAt,
 			UpdatedAt:       app.UpdatedAt,
 			DeploymentCount: count,
@@ -99,6 +101,8 @@ func (r *ApplicationRepository) GetAllApplicationsWithDeploymentCount() ([]model
 			HealthCheckType: app.HealthCheckType,
 			HealthCheckURL:  app.HealthCheckURL,
 			Description:     app.Description,
+			ImageName:       app.ImageName,
+			HarborProject:   app.HarborProject,
 			CreatedAt:       app.CreatedAt,
 			UpdatedAt:       app.UpdatedAt,
 			DeploymentCount: count,
@@ -124,7 +128,7 @@ func (r *ApplicationDeploymentRepository) Create(deployment *model.ApplicationDe
 // GetByID 根据ID获取应用部署配置
 func (r *ApplicationDeploymentRepository) GetByID(id uint) (*model.ApplicationDeployment, error) {
 	var deployment model.ApplicationDeployment
-	if err := r.db.Preload("Application").Preload("Environment").Preload("K8sCluster").
+	if err := r.db.Preload("Application").Preload("Environment").
 		Preload("BuildTemplate").Preload("DeploymentTemplate").First(&deployment, id).Error; err != nil {
 		return nil, err
 	}
