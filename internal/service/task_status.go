@@ -32,7 +32,9 @@ const (
 //
 // SUCCESS 是终态：除幂等重复设置外不允许再迁移（ProcessDeploymentTask 另有 SUCCESS 短路）。
 var taskStatusTransitions = map[string][]string{
-	TaskStatusPending:   {TaskStatusBuilding},
+	// PENDING -> FAILED：任务入队失败（Redis 不可用 / asynq 报错）时没有任何后续重试，
+	// 必须能落到终态并留下原因，否则任务永远停在 PENDING，页面上看不出它根本没跑。
+	TaskStatusPending:   {TaskStatusBuilding, TaskStatusFailed},
 	TaskStatusBuilding:  {TaskStatusPushing, TaskStatusFailed},
 	TaskStatusPushing:   {TaskStatusDeploying, TaskStatusFailed, TaskStatusBuilding},
 	TaskStatusDeploying: {TaskStatusSuccess, TaskStatusFailed, TaskStatusBuilding},

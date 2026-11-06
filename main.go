@@ -145,6 +145,7 @@ func main() {
 		&model.Application{}, // 添加新的模型
 		&model.ApplicationDeployment{},
 		&model.Language{},
+		&model.DeployTaskEvent{}, // 状态迁移时间线
 	); err != nil {
 		log.S().Fatalf("auto migrate failed: %v", err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"github.com/ZebraOps/ZebraCICD/internal/service"
+	"github.com/ZebraOps/ZebraCICD/internal/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -96,6 +97,70 @@ func getDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	c.JSON(http.StatusOK, t)
 }
 
+// ListDeployTasks 分页查询部署任务
+// @Summary 部署任务列表
+// @Description 服务端分页列表，支持按状态/应用/环境筛选；前端不再依赖 sessionStorage 里的任务 id
+// @Tags deploys
+// @Produce json
+// @Param status query string false "状态（PENDING/BUILDING/PUSHING/DEPLOYING/SUCCESS/FAILED）"
+// @Param project_id query int false "应用ID"
+// @Param env_id query int false "环境ID"
+// @Param page query int false "页码" default(1)
+// @Param size query int false "每页条数" default(10)
+// @Success 200 {object} types.Response{data=types.PageResponse{records=[]model.DeployTask}}
+// @Router /api/deploys [get]
+func listDeployTasksHandler(c *gin.Context, svc *service.DeployService) {
+	page, size := 1, 10
+	if v, err := strconv.Atoi(c.Query("page")); err == nil && v > 0 {
+		page = v
+	}
+	if v, err := strconv.Atoi(c.Query("size")); err == nil && v > 0 {
+		size = v
+	}
+	if size > 100 {
+		size = 100
+	}
+
+	projectID, _ := strconv.Atoi(c.Query("project_id"))
+	envID, _ := strconv.Atoi(c.Query("env_id"))
+
+	tasks, total, err := svc.ListTasks(c.Query("status"), uint(projectID), uint(envID), page, size)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if tasks == nil {
+		tasks = []model.DeployTask{}
+	}
+	types.PageSuccess(c, total, tasks)
+}
+
+// GetDeployTaskEvents 任务状态时间线
+// @Summary 部署任务状态时间线
+// @Description 按发生顺序返回每次状态迁移（from/to/message/时间），用于详情页画时间线
+// @Tags deploys
+// @Produce json
+// @Param id path int true "任务ID"
+// @Success 200 {object} types.Response{data=[]model.DeployTaskEvent}
+// @Router /api/deploys/{id}/events [get]
+func getDeployTaskEventsHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+
+	events, err := svc.GetTaskEvents(uint(id))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if events == nil {
+		events = []model.DeployTaskEvent{}
+	}
+	types.Success(c, events)
+}
+
 // RegisterDeployRoutes 注册部署相关路由
 func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 	g := r.Group("/api/deploys")
@@ -107,6 +172,16 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 
 		g.GET("/:id", func(c *gin.Context) {
 			getDeployTaskHandler(c, svc)
+		})
+
+		// 发布中心列表：服务端分页 + 状态/应用/环境筛选
+		g.GET("", func(c *gin.Context) {
+			listDeployTasksHandler(c, svc)
+		})
+
+		// 任务详情页的时间线
+		g.GET("/:id/events", func(c *gin.Context) {
+			getDeployTaskEventsHandler(c, svc)
 		})
 	}
 }

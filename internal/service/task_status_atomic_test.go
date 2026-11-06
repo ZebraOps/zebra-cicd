@@ -42,13 +42,29 @@ func (p *recordingPool) QueryRowContext(context.Context, string, ...interface{})
 	return nil
 }
 
-// lastSQL 返回最近一条被执行的 SQL，没有则让测试直接失败。
+// lastSQL 返回最近一条 UPDATE 语句，没有则让测试直接失败。
+// （C13 之后 applyTaskStatus 还会额外写一条 deploy_task_events 的 INSERT，
+// 所以这里只认 UPDATE，避免把事件插入当成状态更新。）
 func (p *recordingPool) lastSQL(t *testing.T) string {
 	t.Helper()
-	if len(p.execSQL) == 0 {
-		t.Fatal("期望执行一条 UPDATE，实际没有")
+	for i := len(p.execSQL) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(p.execSQL[i])), "UPDATE") {
+			return p.execSQL[i]
+		}
 	}
-	return p.execSQL[len(p.execSQL)-1]
+	t.Fatalf("期望执行一条 UPDATE，实际没有；已执行: %v", p.execSQL)
+	return ""
+}
+
+// countUpdateSQL 统计 UPDATE 语句条数（不含时间线事件 INSERT）。
+func (p *recordingPool) countUpdateSQL() int {
+	n := 0
+	for _, q := range p.execSQL {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(q)), "UPDATE") {
+			n++
+		}
+	}
+	return n
 }
 
 type stubRowsResult int64
@@ -85,8 +101,8 @@ func TestApplyTaskStatus_ConditionalUpdate(t *testing.T) {
 		if !strings.Contains(sqlText, "id = $") || !strings.Contains(sqlText, "AND status = $") {
 			t.Fatalf("UPDATE 未把旧状态作为条件（非原子）: %s", sqlText)
 		}
-		if len(pool.execArgs) != 1 {
-			t.Fatalf("期望 1 次 UPDATE，实际 %d", len(pool.execArgs))
+		if got := pool.countUpdateSQL(); got != 1 {
+			t.Fatalf("期望 1 次 UPDATE，实际 %d（SQL: %v）", got, pool.execSQL)
 		}
 	})
 

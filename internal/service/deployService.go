@@ -27,6 +27,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
+// TaskEnqueuer 把「入队」抽成接口：既让 service 不直接依赖 asynq 客户端，
+// 也让测试能注入一个必然失败的实现，覆盖「Redis 挂了任务怎么办」这条路径。
+type TaskEnqueuer interface {
+	EnqueueDeployTask(taskID uint) error
+}
+
 type DeployService struct {
 	db          *gorm.DB
 	cfg         *config.Config
@@ -34,7 +40,7 @@ type DeployService struct {
 	harbor      *core.HarborClient
 	jenkins     *core.JenkinsClient
 	k8s         *core.K8sClient
-	queueClient *queue.Client
+	queueClient TaskEnqueuer
 }
 type JenkinsBuildResult struct {
 	JobName     string
@@ -84,12 +90,77 @@ func NewDeployService(db *gorm.DB, cfg *config.Config, queueClient *queue.Client
 func (s *DeployService) CreateTask(t *model.DeployTask) error {
 	t.Status = TaskStatusPending
 	t.ImageTag = time.Now().Format("20060102150405")
+	// 建单即给一句说明，列表里不会出现「状态 PENDING、原因空白」的行
+	t.Message = "任务已创建，排队等待执行"
 
 	if err := s.db.Create(t).Error; err != nil {
 		return err
 	}
 
-	return s.queueClient.EnqueueDeployTask(t.ID)
+	// PENDING 是 CreateTask 直接插入的，不经过状态机，所以这里补一条时间线起点
+	if err := s.db.Exec(
+		`INSERT INTO deploy_task_events (task_id, "from", "to", message, created_at) VALUES (?, ?, ?, ?, ?)`,
+		t.ID, "", TaskStatusPending, t.Message, time.Now(),
+	).Error; err != nil {
+		log.S().Errorf("Task %d: 写入创建事件失败: %v", t.ID, err)
+	}
+
+	return s.enqueueOrFail(t.ID)
+}
+
+// enqueueOrFail 入队；失败时把任务落到 FAILED 并写清原因。
+// 单独抽出来是为了能脱离「建单」直接测这条失败路径（建单要真库拿自增 ID）。
+func (s *DeployService) enqueueOrFail(taskID uint) error {
+	if s.queueClient == nil {
+		return nil
+	}
+	if err := s.queueClient.EnqueueDeployTask(taskID); err != nil {
+		// 入队失败没有后续重试：任务会永远停在 PENDING，用户看到一行「等待中」
+		// 却什么都不会发生。这里直接落 FAILED 并把原因写进 message/时间线。
+		msg := fmt.Sprintf("任务入队失败（队列不可用）: %v", err)
+		s.applyTaskStatus(taskID, TaskStatusPending, TaskStatusFailed, msg)
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
+}
+
+// ListTasks 分页查询部署任务（发布中心列表用）。
+// 之前前端只能看自己这个浏览器会话里创建的任务（sessionStorage 存 id 逐个轮询），
+// 刷新页面、换个人、换台机器就什么都看不到——所以补一个服务端列表。
+func (s *DeployService) ListTasks(status string, projectID, envID uint, page, size int) ([]model.DeployTask, int64, error) {
+	base := func() *gorm.DB {
+		q := s.db.Model(&model.DeployTask{})
+		if status != "" {
+			q = q.Where("status = ?", status)
+		}
+		if projectID > 0 {
+			q = q.Where("project_id = ?", projectID)
+		}
+		if envID > 0 {
+			q = q.Where("env_id = ?", envID)
+		}
+		return q
+	}
+
+	var total int64
+	if err := base().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var tasks []model.DeployTask
+	if err := base().Order("id DESC").Offset((page - 1) * size).Limit(size).Find(&tasks).Error; err != nil {
+		return nil, 0, err
+	}
+	return tasks, total, nil
+}
+
+// GetTaskEvents 返回一个任务的状态迁移时间线（按发生顺序）。
+func (s *DeployService) GetTaskEvents(taskID uint) ([]model.DeployTaskEvent, error) {
+	var events []model.DeployTaskEvent
+	if err := s.db.Where("task_id = ?", taskID).Order("id ASC").Find(&events).Error; err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 // ProcessDeploymentTask 由 Asynq worker 调用，执行完整的 Jenkins→Harbor→K8s 流程。
@@ -754,6 +825,9 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 	updates := map[string]interface{}{
 		"status":     status,
 		"updated_at": now,
+		// C13：失败原因必须落库。之前只写日志，页面上只有一个「失败」，
+		// 用户不知道是 Jenkins 挂了、Harbor 401 还是 K8s 拒绝。
+		"message": message,
 	}
 
 	if status == TaskStatusSuccess || status == TaskStatusFailed {
@@ -781,6 +855,19 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 	}
 
 	log.S().Infof("Task %d: %s -> %s - %s", taskID, from, status, message)
+
+	// 同一事务里补一条时间线事件。事件写失败不影响主流程（状态已经推进了），
+	// 但要留日志——否则详情页会缺一段，而没人知道为什么。
+	//
+	// 这里用显式 INSERT 而不是 db.Create：gorm 在 Postgres 下会走
+	// `INSERT ... RETURNING id`（QueryRowContext），而 from/to 又是 SQL 保留字，
+	// 显式写列名 + 加引号更清楚，也便于测试里断言这条语句确实执行了。
+	if err := s.db.Exec(
+		`INSERT INTO deploy_task_events (task_id, "from", "to", message, created_at) VALUES (?, ?, ?, ?, ?)`,
+		taskID, from, status, message, now,
+	).Error; err != nil {
+		log.S().Errorf("Task %d: 写入状态事件失败（状态已更新为 %s）: %v", taskID, status, err)
+	}
 	return true
 }
 

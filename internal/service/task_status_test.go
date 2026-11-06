@@ -16,6 +16,8 @@ func TestValidateTaskStatusTransition(t *testing.T) {
 	}{
 		// ---- ProcessDeploymentTask 现有链路（必须全部通过）----
 		{name: "PENDING -> BUILDING", from: TaskStatusPending, to: TaskStatusBuilding},
+		// 入队失败（Redis/asynq 报错）直接落 FAILED，没有后续重试
+		{name: "PENDING -> FAILED（入队失败）", from: TaskStatusPending, to: TaskStatusFailed},
 		{name: "BUILDING -> PUSHING", from: TaskStatusBuilding, to: TaskStatusPushing},
 		{name: "PUSHING -> DEPLOYING", from: TaskStatusPushing, to: TaskStatusDeploying},
 		{name: "DEPLOYING -> SUCCESS", from: TaskStatusDeploying, to: TaskStatusSuccess},
@@ -40,7 +42,7 @@ func TestValidateTaskStatusTransition(t *testing.T) {
 		{name: "不允许跳过 PUSHING 直接 DEPLOYING", from: TaskStatusBuilding, to: TaskStatusDeploying, wantErr: true},
 		{name: "不允许跳过 BUILDING 直接 SUCCESS", from: TaskStatusPending, to: TaskStatusSuccess, wantErr: true},
 		{name: "PUSHING 不能直接 SUCCESS", from: TaskStatusPushing, to: TaskStatusSuccess, wantErr: true},
-		{name: "PENDING 不能直接 FAILED", from: TaskStatusPending, to: TaskStatusFailed, wantErr: true},
+
 		{name: "FAILED 不能直接 SUCCESS", from: TaskStatusFailed, to: TaskStatusSuccess, wantErr: true},
 
 		// ---- 宽松策略：读不到/未登记的状态放行，不卡死 worker ----

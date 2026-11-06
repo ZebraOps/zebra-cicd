@@ -22,4 +22,9 @@ type DeployTask struct {
 	HarborProject  string `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
 	ImageName      string `gorm:"size:255;comment:镜像名称" json:"image_name"`
 	DeploymentName string `gorm:"size:255;comment:部署名称" json:"deployment_name"`
+
+	// Message 是最近一次状态迁移的说明（失败原因、构建结果等）。
+	// 之前这些信息只写进日志和 Asynq 的 LastErr，页面上完全看不到，
+	// 用户只能看到「失败」两个字，不知道该去查 Jenkins、Harbor 还是 K8s。
+	Message string `gorm:"type:text;comment:最近一次状态说明（失败原因）" json:"message"`
 }
