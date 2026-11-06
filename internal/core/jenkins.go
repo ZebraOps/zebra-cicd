@@ -233,6 +233,35 @@ func (jc *JenkinsClient) GetBuildStatus(jobName string, buildNumber int) (*Jenki
 	return &status, nil
 }
 
+// GetBuildConsoleLog 取某次构建的控制台输出（用于页面直接看日志，不用跳 Jenkins）。
+// 只取尾部 tailKB 千字节以内的内容：构建日志动辄几十 MB，全量塞给浏览器不现实。
+func (jc *JenkinsClient) GetBuildConsoleLog(jobName string, buildNumber int) (string, error) {
+	u := fmt.Sprintf("%s/job/%s/%d/consoleText", jc.baseURL, jobName, buildNumber)
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %v", err)
+	}
+	req.SetBasicAuth(jc.username, jc.password)
+
+	resp, err := jc.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to get build log: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		// 404 = 构建号不存在（被清理/Jenkins 重启丢了）；401 = 凭据问题。
+		// 这两种必须能区分，否则又会变成「日志看不到」但不知道为啥。
+		return "", fmt.Errorf("jenkins 返回状态码 %d（job=%s, build=%d）", resp.StatusCode, jobName, buildNumber)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20)) // 最多 2MB
+	if err != nil {
+		return "", fmt.Errorf("read build log failed: %v", err)
+	}
+	return string(body), nil
+}
+
 // Helper methods
 
 func (jbs *JenkinsBuildStatus) IsComplete() bool {

@@ -95,3 +95,43 @@ func TestGetDeployTaskEventsHandler_OK(t *testing.T) {
 		t.Errorf("空时间线应返回 []，实际 %s", string(got.Data))
 	}
 }
+
+// TestRedeployTaskHandler_InvalidID 覆盖 C18 的参数校验。
+func TestRedeployTaskHandler_InvalidID(t *testing.T) {
+	svc := service.NewDeployService(newDryRunDB(t), &config.Config{}, nil)
+
+	for _, id := range []string{"abc", "0"} {
+		c, w := newGinContext(http.MethodPost, "/api/deploys/"+id+"/redeploy", "", gin.Params{{Key: "id", Value: id}})
+		redeployTaskHandler(c, svc)
+		if got := decodeError(t, w); got.Code != 400 {
+			t.Errorf("id=%q 应为业务 400，实际 %d（body=%s）", id, got.Code, w.Body.String())
+		}
+	}
+}
+
+// TestGetDeployTaskLogsHandler_InvalidID 覆盖 C19 的参数校验。
+func TestGetDeployTaskLogsHandler_InvalidID(t *testing.T) {
+	svc := service.NewDeployService(newDryRunDB(t), &config.Config{}, nil)
+
+	c, w := newGinContext(http.MethodGet, "/api/deploys/xyz/logs", "", gin.Params{{Key: "id", Value: "xyz"}})
+	getDeployTaskLogsHandler(c, svc)
+	if got := decodeError(t, w); got.Code != 400 {
+		t.Errorf("非法 id 应为业务 400，实际 %d", got.Code)
+	}
+}
+
+// TestGetDeployTaskLogsHandler_NoLogIs404 覆盖「没有日志」的语义：
+// 不是 500，而是 404 + 说清原因（页面据此显示可读提示，而不是「服务器错误」）。
+func TestGetDeployTaskLogsHandler_NoLogIs404(t *testing.T) {
+	svc := service.NewDeployService(newDryRunDB(t), &config.Config{}, nil)
+
+	c, w := newGinContext(http.MethodGet, "/api/deploys/7/logs", "", gin.Params{{Key: "id", Value: "7"}})
+	getDeployTaskLogsHandler(c, svc)
+	got := decodeError(t, w)
+	if got.Code != 404 {
+		t.Errorf("没有日志时应为业务 404，实际 %d（body=%s）", got.Code, w.Body.String())
+	}
+	if got.Message == "" {
+		t.Error("404 也要给出可读原因")
+	}
+}

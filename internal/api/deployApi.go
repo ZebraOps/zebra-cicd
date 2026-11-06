@@ -161,6 +161,54 @@ func getDeployTaskEventsHandler(c *gin.Context, svc *service.DeployService) {
 	types.Success(c, events)
 }
 
+// RedeployTask 以历史任务为模板重新发布
+// @Summary 重新发布
+// @Description 复制一条历史任务的参数，新建一条任务并排队；原任务记录保持不变
+// @Tags deploys
+// @Produce json
+// @Param id path int true "原任务ID"
+// @Success 200 {object} types.Response{data=model.DeployTask}
+// @Failure 404 {object} map[string]string
+// @Router /api/deploys/{id}/redeploy [post]
+func redeployTaskHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+
+	task, err := svc.Redeploy(uint(id))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, task)
+}
+
+// GetDeployTaskLogs 构建日志
+// @Summary 查看构建日志
+// @Description 优先从 Jenkins 取该次构建的 console 输出；取不到时退回任务上记录的本地日志文件
+// @Tags deploys
+// @Produce json
+// @Param id path int true "任务ID"
+// @Success 200 {object} types.Response{data=map[string]string}
+// @Router /api/deploys/{id}/logs [get]
+func getDeployTaskLogsHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+
+	logText, source, err := svc.GetBuildLog(uint(id))
+	if err != nil {
+		// 找不到日志不是 500：任务可能还没触发构建，这是可解释的 404
+		types.Error(c, http.StatusNotFound, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"log": logText, "source": source})
+}
+
 // RegisterDeployRoutes 注册部署相关路由
 func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 	g := r.Group("/api/deploys")
@@ -182,6 +230,16 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		// 任务详情页的时间线
 		g.GET("/:id/events", func(c *gin.Context) {
 			getDeployTaskEventsHandler(c, svc)
+		})
+
+		// C18：以历史任务为模板重新发布
+		g.POST("/:id/redeploy", func(c *gin.Context) {
+			redeployTaskHandler(c, svc)
+		})
+
+		// C19：构建日志
+		g.GET("/:id/logs", func(c *gin.Context) {
+			getDeployTaskLogsHandler(c, svc)
 		})
 	}
 }

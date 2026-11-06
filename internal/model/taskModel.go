@@ -27,4 +27,8 @@ type DeployTask struct {
 	// 之前这些信息只写进日志和 Asynq 的 LastErr，页面上完全看不到，
 	// 用户只能看到「失败」两个字，不知道该去查 Jenkins、Harbor 还是 K8s。
 	Message string `gorm:"type:text;comment:最近一次状态说明（失败原因）" json:"message"`
+
+	// JenkinsBuildNumber 记录本次发布会话对应的 Jenkins 构建号。
+	// 没有它就没法去 Jenkins 取 console 日志，页面上的「构建日志」也打不开。
+	JenkinsBuildNumber int `gorm:"comment:Jenkins构建号" json:"jenkins_build_number"`
 }

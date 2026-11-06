@@ -163,6 +163,75 @@ func (s *DeployService) GetTaskEvents(taskID uint) ([]model.DeployTaskEvent, err
 	return events, nil
 }
 
+// Redeploy 以一条历史任务为模板，重新建一条新任务并排队。
+//
+// 为什么不直接重跑原任务：发布是有审计意义的动作，同一条记录被改成第二次执行
+// 会让「谁在什么时候发了什么」变得不可追溯。新开一条，原记录的结论和时间线都留着。
+func (s *DeployService) Redeploy(taskID uint) (*model.DeployTask, error) {
+	var origin model.DeployTask
+	if err := s.db.First(&origin, taskID).Error; err != nil {
+		return nil, fmt.Errorf("原任务不存在: %w", err)
+	}
+	return s.createRedeployTask(origin)
+}
+
+// copyTaskForRedeploy 是纯函数：只复制「发布需要哪些参数」，不碰数据库。
+// 抽出来单测，避免以后加字段时漏掉复制（漏了就会用默认值发布，很危险）。
+func copyTaskForRedeploy(origin model.DeployTask) model.DeployTask {
+	return model.DeployTask{
+		ProjectID:      origin.ProjectID,
+		EnvID:          origin.EnvID,
+		GitRef:         origin.GitRef,
+		K8sClusterID:   origin.K8sClusterID,
+		K8sNamespace:   origin.K8sNamespace,
+		JenkinsJobName: origin.JenkinsJobName,
+		HarborProject:  origin.HarborProject,
+		ImageName:      origin.ImageName,
+		DeploymentName: origin.DeploymentName,
+	}
+}
+
+func (s *DeployService) createRedeployTask(origin model.DeployTask) (*model.DeployTask, error) {
+	t := copyTaskForRedeploy(origin)
+	if err := s.CreateTask(&t); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// GetBuildLog 取这次发布对应的 Jenkins 构建日志。
+//
+// 退化顺序：Jenkins 构建号 → 本地 log_path 文件 → 明确报错说明为什么没有。
+// 不返回空字符串，因为「空日志」和「取不到日志」对排障的人含义完全不同。
+func (s *DeployService) GetBuildLog(taskID uint) (string, string, error) {
+	var task model.DeployTask
+	if err := s.db.First(&task, taskID).Error; err != nil {
+		return "", "", fmt.Errorf("任务不存在: %w", err)
+	}
+
+	if task.JenkinsBuildNumber > 0 && s.jenkins != nil {
+		logText, err := s.jenkins.GetBuildConsoleLog(task.JenkinsJobName, task.JenkinsBuildNumber)
+		if err == nil {
+			return logText, fmt.Sprintf("jenkins: %s #%d", task.JenkinsJobName, task.JenkinsBuildNumber), nil
+		}
+		// Jenkins 取不到时退回本地文件，并把 Jenkins 的错误带进 source，别静默降级
+		if task.LogPath != "" {
+			if data, ferr := os.ReadFile(task.LogPath); ferr == nil {
+				return string(data), fmt.Sprintf("file: %s（Jenkins 取日志失败: %v）", task.LogPath, err), nil
+			}
+		}
+		return "", "", fmt.Errorf("Jenkins 日志获取失败: %w", err)
+	}
+
+	if task.LogPath != "" {
+		if data, err := os.ReadFile(task.LogPath); err == nil {
+			return string(data), "file: " + task.LogPath, nil
+		}
+	}
+
+	return "", "", fmt.Errorf("这条任务没有可查看的构建日志：还没触发 Jenkins 构建（当前状态 %s），或构建号未记录", task.Status)
+}
+
 // ProcessDeploymentTask 由 Asynq worker 调用，执行完整的 Jenkins→Harbor→K8s 流程。
 func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) error {
 	var task model.DeployTask
@@ -183,6 +252,15 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 	if err != nil {
 		s.updateTaskStatus(taskID, TaskStatusFailed, fmt.Sprintf("Jenkins构建失败: %v", err))
 		return err
+	}
+
+	// C19：构建号必须落库，否则页面上的「构建日志」无从取起
+	// （Jenkins 的 console 是按 job + buildNumber 取）。
+	// 写失败不影响主流程，但要记日志——不然用户点「查看日志」会莫名说没有日志。
+	if err := s.db.Model(&model.DeployTask{}).Where("id = ?", taskID).
+		Update("jenkins_build_number", buildResult.BuildNumber).Error; err != nil {
+		log.S().Errorf("Task %d: 记录 Jenkins 构建号失败（job=%s #%d）: %v",
+			taskID, buildResult.JobName, buildResult.BuildNumber, err)
 	}
 
 	// 3. 等待构建完成
