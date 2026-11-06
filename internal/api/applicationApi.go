@@ -297,6 +297,38 @@ func UpdateApplicationDeploymentHandler(c *gin.Context, svc *service.Application
 	types.Success(c, deployment)
 }
 
+// CopyApplicationDeploymentHandler 把一条部署配置复制到其它环境
+// @Summary 复制部署配置到其它环境
+// @Tags application-deployments
+// @Accept json
+// @Produce json
+// @Param id path int true "源部署配置ID"
+// @Param body body object true "目标环境ID列表"
+// @Success 200 {object} map[string]interface{}
+// @Router /api/application/template/{id}/copy [post]
+func CopyApplicationDeploymentHandler(c *gin.Context, svc *service.ApplicationService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+
+	var req struct {
+		TargetEnvironmentIDs []uint `json:"target_environment_ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	created, skipped, err := svc.CopyApplicationDeployment(uint(id), req.TargetEnvironmentIDs)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, map[string]interface{}{"created": created, "skipped": skipped})
+}
+
 // DeleteApplicationDeploymentHandler 删除应用部署配置
 // @Summary 删除应用部署配置
 // @Description 根据ID删除部署配置
@@ -395,6 +427,9 @@ func RegisterApplicationRoutes(r *gin.Engine, svc *service.ApplicationService) {
 		})
 		deployGroup.PUT("/:id", func(c *gin.Context) {
 			UpdateApplicationDeploymentHandler(c, svc)
+		})
+		deployGroup.POST("/:id/copy", func(c *gin.Context) {
+			CopyApplicationDeploymentHandler(c, svc)
 		})
 		deployGroup.DELETE("/:id", func(c *gin.Context) {
 			DeleteApplicationDeploymentHandler(c, svc)

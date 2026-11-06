@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/ZebraOps/ZebraCICD/internal/handler"
 	"github.com/ZebraOps/ZebraCICD/internal/model"
@@ -208,6 +209,73 @@ func (s *ApplicationService) ListDeploymentsByEnvironmentID(envID uint) ([]model
 	return s.deployRepo.ListByEnvironmentID(envID)
 }
 
+// CopyApplicationDeployment 把一条部署配置复制到其它环境。
+//
+// 为什么需要：同一应用发「开发 / 预发 / 生产」三套环境，模板、集群、命名空间
+// 往往只差一点点。逐条新建意味着 4 次重复录入，也就意味着 4 次填错的机会。
+//
+// 已存在的环境不会覆盖，直接跳过并在返回值里告诉调用方跳了哪些——
+// 静默覆盖别人的生产配置比少复制几条危险得多。
+func (s *ApplicationService) CopyApplicationDeployment(id uint, targetEnvIDs []uint) (created int, skipped []uint, err error) {
+	src, err := s.deployRepo.GetByID(id)
+	if err != nil {
+		return 0, nil, fmt.Errorf("部署配置不存在: %v", err)
+	}
+	if len(targetEnvIDs) == 0 {
+		return 0, nil, fmt.Errorf("请至少选择一个目标环境")
+	}
+
+	// 描述里常带「开发环境：xxx」这种前缀，直接照搬会在目标环境变成错话。
+	srcEnvName := ""
+	if src.EnvironmentID > 0 {
+		var se model.Environment
+		if e := s.db.First(&se, src.EnvironmentID).Error; e == nil {
+			srcEnvName = se.Name
+		}
+	}
+
+	for _, envID := range targetEnvIDs {
+		if envID == 0 || envID == src.EnvironmentID {
+			skipped = append(skipped, envID)
+			continue
+		}
+
+		var env model.Environment
+		if e := s.db.First(&env, envID).Error; e != nil {
+			return created, skipped, fmt.Errorf("环境不存在: %d", envID)
+		}
+
+		ok, e := s.deployRepo.CheckUniqueDeployment(src.ApplicationID, envID, nil)
+		if e != nil {
+			return created, skipped, fmt.Errorf("检查唯一性失败: %v", e)
+		}
+		if !ok {
+			skipped = append(skipped, envID)
+			continue
+		}
+
+		copyCfg := &model.ApplicationDeployment{
+			ApplicationDeploymentRequest: model.ApplicationDeploymentRequest{
+				ApplicationID:        src.ApplicationID,
+				EnvironmentID:        envID,
+				PlatformCredentialID: src.PlatformCredentialID,
+				BuildSource:          src.BuildSource,
+				Description:          rewriteEnvPrefix(src.Description, srcEnvName, env.Name),
+				BuildTemplateID:      src.BuildTemplateID,
+				DeploymentTemplateID: src.DeploymentTemplateID,
+				K8sClusterID:         src.K8sClusterID,
+				K8sNamespace:         src.K8sNamespace,
+			},
+		}
+		if e := s.deployRepo.Create(copyCfg); e != nil {
+			return created, skipped, fmt.Errorf("复制到环境 %d 失败: %v", envID, e)
+		}
+		created++
+	}
+
+	return created, skipped, nil
+}
+
 // UpdateApplicationDeployment 更新应用部署配置
 func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.ApplicationDeploymentRequest) (*model.ApplicationDeployment, error) {
 	// 获取现有部署配置
@@ -306,4 +374,22 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 // DeleteApplicationDeployment 删除应用部署配置
 func (s *ApplicationService) DeleteApplicationDeployment(id uint) error {
 	return s.deployRepo.Delete(id)
+}
+
+// rewriteEnvPrefix 把描述里的源环境名换目标环境名；没有前缀就补一句「复制自 X」。
+// 不这么做的话，预发环境的配置描述会一直写着「开发环境：…」。
+func rewriteEnvPrefix(desc, srcEnv, dstEnv string) string {
+	if desc == "" {
+		if srcEnv == "" {
+			return ""
+		}
+		return "（复制自" + srcEnv + "）"
+	}
+	if srcEnv != "" {
+		if strings.HasPrefix(desc, srcEnv) {
+			return dstEnv + strings.TrimPrefix(desc, srcEnv)
+		}
+		return strings.TrimSpace(desc + "（复制自" + srcEnv + "）")
+	}
+	return desc
 }
