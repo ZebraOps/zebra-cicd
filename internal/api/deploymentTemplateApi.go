@@ -28,6 +28,12 @@ func CreateDeploymentTemplateHandler(c *gin.Context, svc *service.DeploymentTemp
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	// C10：入库前先校验 YAML 结构（可解析 / kind=Deployment / selector 与 Pod 模板 labels 匹配），
+	// 脏模板直接返回业务 400，不再等到部署阶段才在 deployService 里失败。
+	if err := service.ValidateDeploymentTemplateContent(req.Content); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := svc.CreateDeploymentTemplate(&req); err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -184,6 +190,13 @@ func UpdateDeploymentTemplateHandler(c *gin.Context, svc *service.DeploymentTemp
 		existingTemplate.Updater = req.Updater
 	}
 	existingTemplate.UpdatedAt = timeutil.Now()
+
+	// C10：校验的是「合并后真正要入库的内容」——Content 为空时沿用旧模板内容，
+	// 旧内容如果是历史脏数据，这里同样会拒绝，避免脏模板继续被保存扩散。
+	if err := service.ValidateDeploymentTemplateContent(existingTemplate.Content); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// 从请求头或请求体获取修改原因
 	changeReason := c.PostForm("change_reason")
