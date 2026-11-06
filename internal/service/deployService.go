@@ -738,6 +738,12 @@ func (s *DeployService) currentTaskStatus(taskID uint) string {
 }
 
 // applyTaskStatus 校验 from -> status 迁移并落库，返回是否写入。
+//
+// C12：校验与写入必须是同一次条件更新。原来「先 SELECT 再 UPDATE ... WHERE id=?」是两条语句，
+// 并发 worker / Asynq 重试窗口里可能读到旧状态并通过校验，随后覆盖掉别人刚写好的状态。
+// 现在把 from 作为 UPDATE 的额外条件（WHERE id=? AND status=?），受影响行数为 0 就说明
+// 库里的状态已经变了，本次迁移按拒绝处理（只记日志，不覆盖）。
+// 保留宽松策略：from 为空（读不到当前状态）时退化为按 id 更新，不因为读失败卡死流水线。
 func (s *DeployService) applyTaskStatus(taskID uint, from, status, message string) bool {
 	if err := validateTaskStatusTransition(from, status); err != nil {
 		log.S().Errorf("Task %d: 拒绝更新状态 (%s): %v", taskID, message, err)
@@ -754,7 +760,26 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 		updates["finished_at"] = now
 	}
 
-	s.db.Model(&model.DeployTask{}).Where("id = ?", taskID).Updates(updates)
+	query := s.db.Model(&model.DeployTask{})
+	if from != "" {
+		// 条件更新：只有当库里的状态仍然是校验时看到的 from，才允许写入。
+		query = query.Where("id = ? AND status = ?", taskID, from)
+	} else {
+		// 读不到当前状态：保留宽松策略，只按主键更新。
+		query = query.Where("id = ?", taskID)
+	}
+
+	res := query.Updates(updates)
+	if res.Error != nil {
+		log.S().Errorf("Task %d: 状态更新失败 (%s): %v", taskID, message, res.Error)
+		return false
+	}
+	if res.RowsAffected == 0 {
+		log.S().Errorf("Task %d: 条件更新未命中（期望当前状态 %q），视为迁移被拒，可能是并发修改或已被其他 worker 推进: %s",
+			taskID, from, message)
+		return false
+	}
+
 	log.S().Infof("Task %d: %s -> %s - %s", taskID, from, status, message)
 	return true
 }

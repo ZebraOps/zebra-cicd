@@ -104,9 +104,11 @@ func TestTaskStatusTransitions_TableSanity(t *testing.T) {
 
 // TestUpdateTaskStatus_TransitionGuard 覆盖唯一写入口 applyTaskStatus：
 // 非法迁移拒绝、合法迁移通过、幂等重复设置通过。
-// 用 dry-run 的 gorm 句柄：只拼 SQL 不执行，因此不需要真实数据库。
+// 用 recordingPool 替身（RowsAffected=1）：C12 起 0 行受影响会被判为并发迁移被拒，
+// dry-run 句柄恒为 0 行，无法区分「条件未命中」和「正常写入」。
 func TestUpdateTaskStatus_TransitionGuard(t *testing.T) {
-	svc := &DeployService{db: newDryRunDB(t)}
+	db, _ := newRecordingDB(t, 1, nil)
+	svc := &DeployService{db: db}
 
 	t.Run("非法跳转被拒", func(t *testing.T) {
 		if ok := svc.applyTaskStatus(1, TaskStatusSuccess, TaskStatusBuilding, "SUCCESS 后不应再执行"); ok {
