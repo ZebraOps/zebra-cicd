@@ -211,6 +211,37 @@ func (s *DeployService) repoForTaskWithDeploymentTemplates(task *model.DeployTas
 	return repo, nil
 }
 
+// ReclaimStaleTasks 把「长时间没有推进」的非终态任务标记为失败。
+//
+// 场景：worker 在构建途中被重启/崩溃（容器重建、断电），任务行会永远停在
+// BUILDING，页面上就一直显示「构建中」，用户看不出它是死是活。
+// 判据用 updated_at 而不是 started_at：Asynq 重试时会刷新状态，只要有推进就不会被误杀；
+// 阈值要大于 asynq.Timeout（35m），否则正常的慢构建会被误判。
+func (s *DeployService) ReclaimStaleTasks(timeout time.Duration) (int64, error) {
+	if timeout <= 0 {
+		timeout = 40 * time.Minute
+	}
+	cutoff := time.Now().Add(-timeout)
+	now := time.Now()
+
+	res := s.db.Model(&model.DeployTask{}).
+		Where("status IN ?", []string{TaskStatusBuilding, TaskStatusPushing, TaskStatusDeploying}).
+		Where("updated_at < ?", cutoff).
+		Updates(map[string]interface{}{
+			"status":      TaskStatusFailed,
+			"message":     fmt.Sprintf("任务超时：%d 分钟没有推进（worker 重启或崩溃），已自动置为失败", int(timeout.Minutes())),
+			"finished_at": now,
+			"updated_at":  now,
+		})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if res.RowsAffected > 0 {
+		log.S().Warnf("回收僵死任务 %d 个（超过 %v 未推进）", res.RowsAffected, timeout)
+	}
+	return res.RowsAffected, nil
+}
+
 // Redeploy 以一条历史任务为模板，重新建一条新任务并排队。
 //
 // 为什么不直接重跑原任务：发布是有审计意义的动作，同一条记录被改成第二次执行
@@ -964,6 +995,10 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 
 	if status == TaskStatusSuccess || status == TaskStatusFailed {
 		updates["finished_at"] = now
+	} else {
+		// 回到「进行中」说明这是 Asynq 重试后的再次执行：上次失败写下的结束时间必须清掉，
+		// 否则页面上会出现「状态=构建中、结束时间却有值」这种自相矛盾的行。
+		updates["finished_at"] = nil
 	}
 
 	query := s.db.Model(&model.DeployTask{})

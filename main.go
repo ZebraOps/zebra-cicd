@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/ZebraOps/ZebraCICD/config"
 	"github.com/ZebraOps/ZebraCICD/internal/api"
@@ -43,22 +44,22 @@ func main() {
 		log.S().Error("Failed to init logger")
 		os.Exit(1)
 	}
-	
+
 	logger := log.L()
 	logger.Info("========================================")
 	logger.Info("ZebraCICD 正在启动...")
 	logger.Info("========================================")
-	
+
 	// --- 初始化 Nacos 客户端（可选） ---
 	var nacos *nacosClient.Client
 	var nacosLoader *nacosClient.CICDConfigLoader
-	
+
 	if cfg.NacosServerAddr != "" {
 		logger.Info("检测到 Nacos 配置，开始初始化 Nacos 客户端",
 			zap.String("server", cfg.NacosServerAddr),
 			zap.String("namespace", cfg.NacosNamespace),
 		)
-		
+
 		nc, err := nacosClient.NewClient(nacosClient.Config{
 			ServerAddr: cfg.NacosServerAddr,
 			Namespace:  cfg.NacosNamespace,
@@ -67,29 +68,29 @@ func main() {
 			Group:      cfg.NacosGroup,
 			LogLevel:   cfg.Logging.Level,
 		}, logger)
-		
+
 		if err != nil {
 			logger.Error("Nacos 客户端初始化失败，将使用本地配置", zap.Error(err))
 		} else {
 			nacos = nc
 			nacosLoader = nacosClient.NewCICDConfigLoader(nc, logger)
-			
+
 			// 从 Nacos 加载敏感配置
 			logger.Info("正在从 Nacos 加载配置...")
-			
+
 			configMap := map[string]string{
-				"database_url":      cfg.DatabaseURL,
-				"gitlab_token":      cfg.GitLabToken,
-				"gitlab_url":        cfg.GitLabURL,
-				"jenkins_url":       cfg.JenkinsURL,
-				"jenkins_password":  cfg.JenkinsPass,
-				"harbor_url":        cfg.HarborURL,
-				"redis_addr":        cfg.RedisAddr,
-				"redis_password":    cfg.RedisPassword,
+				"database_url":     cfg.DatabaseURL,
+				"gitlab_token":     cfg.GitLabToken,
+				"gitlab_url":       cfg.GitLabURL,
+				"jenkins_url":      cfg.JenkinsURL,
+				"jenkins_password": cfg.JenkinsPass,
+				"harbor_url":       cfg.HarborURL,
+				"redis_addr":       cfg.RedisAddr,
+				"redis_password":   cfg.RedisPassword,
 			}
-			
+
 			nacosLoader.LoadAllConfigs(configMap)
-			
+
 			// 更新配置
 			cfg.DatabaseURL = configMap["database_url"]
 			cfg.GitLabToken = configMap["gitlab_token"]
@@ -99,13 +100,13 @@ func main() {
 			cfg.HarborURL = configMap["harbor_url"]
 			cfg.RedisAddr = configMap["redis_addr"]
 			cfg.RedisPassword = configMap["redis_password"]
-			
+
 			logger.Info("✓ Nacos 配置加载完成")
 		}
 	} else {
 		logger.Info("未配置 Nacos，使用本地配置")
 	}
-	
+
 	logger.Info("当前配置",
 		zap.String("port", cfg.Port),
 		zap.String("gitlabURL", cfg.GitLabURL),
@@ -157,6 +158,21 @@ func main() {
 	// Repositories and services
 	gitlabClient := core.NewGitLabClient(cfg.GitLabURL, cfg.GitLabToken)
 	deploySvc := service.NewDeployService(db, cfg, queueClient)
+
+	// 僵死任务回收：worker 重启后停在 BUILDING 的任务不会自己结束，
+	// 启动时先扫一遍，之后每 10 分钟扫一次。
+	go func() {
+		if n, err := deploySvc.ReclaimStaleTasks(40 * time.Minute); err == nil && n > 0 {
+			log.S().Infof("启动清理：%d 个僵死任务已置为失败", n)
+		}
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			if _, err := deploySvc.ReclaimStaleTasks(40 * time.Minute); err != nil {
+				log.S().Errorf("僵死任务回收失败: %v", err)
+			}
+		}
+	}()
 	repoRepo := handler.NewRepoRepository(db)
 	repoSvc := service.NewRepoService(repoRepo, gitlabClient, cfg.GitLabURL)
 
@@ -237,13 +253,13 @@ func main() {
 	if nacos != nil {
 		serviceIP := getLocalIP()
 		servicePort := getPortNumber(cfg.Port)
-		
+
 		err := nacos.RegisterInstance("zebra-cicd", serviceIP, uint64(servicePort), map[string]string{
 			"version":     "0.1.0",
 			"endpoints":   "/api,/health",
 			"description": "ZebraCICD 持续集成部署服务",
 		})
-		
+
 		if err != nil {
 			logger.Error("服务注册失败", zap.Error(err))
 		} else {
@@ -264,7 +280,7 @@ func main() {
 	logger.Info("========================================")
 	logger.Info("ZebraCICD 启动成功", zap.String("addr", addr))
 	logger.Info("========================================")
-	
+
 	// --- 启动服务器，支持优雅关闭 ---
 	srv := make(chan error, 1)
 	go func() {
@@ -280,12 +296,12 @@ func main() {
 		logger.Fatal("服务器启动失败", zap.Error(err))
 	case sig := <-quit:
 		logger.Info("收到退出信号，开始优雅关闭...", zap.String("signal", sig.String()))
-		
+
 		// 注销 Nacos 服务
 		if nacos != nil {
 			serviceIP := getLocalIP()
 			servicePort := getPortNumber(cfg.Port)
-			
+
 			err := nacos.DeregisterInstance("zebra-cicd", serviceIP, uint64(servicePort))
 			if err != nil {
 				logger.Error("服务注销失败", zap.Error(err))
@@ -308,13 +324,13 @@ func getLocalIP() string {
 	if ip := os.Getenv("SERVICE_IP"); ip != "" {
 		return ip
 	}
-	
+
 	conn, err := net.Dial("udp", "8.8.8.8:80")
 	if err != nil {
 		return "127.0.0.1"
 	}
 	defer conn.Close()
-	
+
 	localAddr := conn.LocalAddr().(*net.UDPAddr)
 	return localAddr.IP.String()
 }

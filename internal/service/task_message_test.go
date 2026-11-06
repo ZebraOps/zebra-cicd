@@ -108,3 +108,35 @@ func containsArg(args []interface{}, want string) bool {
 	}
 	return false
 }
+
+// TestApplyTaskStatus_ClearsFinishedAtOnRetry 覆盖「状态回到进行中」时清结束时间：
+// Asynq 重试会把任务从 FAILED 拉回 BUILDING，如果不清 finished_at，
+// 列表上就会出现「构建中 + 有结束时间」这种自相矛盾的行。
+func TestApplyTaskStatus_ClearsFinishedAtOnRetry(t *testing.T) {
+	db, pool := newRecordingDB(t, 1, nil)
+	svc := &DeployService{db: db}
+
+	if ok := svc.applyTaskStatus(9, TaskStatusFailed, TaskStatusBuilding, "重试：开始Jenkins构建流程"); !ok {
+		t.Fatal("FAILED -> BUILDING 应放行")
+	}
+
+	var updateSQL string
+	var updateArgs []interface{}
+	for i, q := range pool.execSQL {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(q)), "UPDATE") {
+			updateSQL, updateArgs = q, pool.execArgs[i]
+		}
+	}
+	if !strings.Contains(updateSQL, `"finished_at"`) {
+		t.Fatalf("重试时应把 finished_at 一起写（清空），实际 SQL: %s", updateSQL)
+	}
+	var cleared bool
+	for _, a := range updateArgs {
+		if a == nil {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Errorf("finished_at 应写 NULL，实际参数: %v", updateArgs)
+	}
+}
