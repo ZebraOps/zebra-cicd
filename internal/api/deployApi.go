@@ -26,28 +26,28 @@ import (
 func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	var req model.DeployTask
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// 验证必需字段
 	if req.ProjectID == 0 || req.EnvID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ProjectID and EnvID are required"})
+		types.Error(c, http.StatusBadRequest, "ProjectID and EnvID are required")
 		return
 	}
 
 	if req.K8sClusterID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "K8sClusterID is required"})
+		types.Error(c, http.StatusBadRequest, "K8sClusterID is required")
 		return
 	}
 
 	if req.JenkinsJobName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "JenkinsJobName is required"})
+		types.Error(c, http.StatusBadRequest, "JenkinsJobName is required")
 		return
 	}
 
 	if req.HarborProject == "" || req.ImageName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "HarborProject and ImageName are required"})
+		types.Error(c, http.StatusBadRequest, "HarborProject and ImageName are required")
 		return
 	}
 
@@ -64,11 +64,11 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	}
 
 	if err := svc.CreateTask(&req); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusAccepted, gin.H{"task_id": req.ID})
+	types.Success(c, gin.H{"task_id": req.ID})
 }
 
 // GetDeployTask 获取部署任务
@@ -85,16 +85,18 @@ func getDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id format"})
+		types.Error(c, http.StatusBadRequest, "invalid id format")
 		return
 	}
 
 	t, err := svc.GetTask(uint(id))
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
+		types.Error(c, http.StatusNotFound, "task not found")
 		return
 	}
-	c.JSON(http.StatusOK, t)
+	// 必须走统一信封：前端 axios 拦截器只把 code=200 当成功，
+	// 裸 JSON 会被判成错误，于是「详情抽屉自动刷新」永远拿不到新数据。
+	types.Success(c, t)
 }
 
 // ListDeployTasks 分页查询部署任务

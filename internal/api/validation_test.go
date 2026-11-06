@@ -102,18 +102,23 @@ func TestCreateDeployTaskHandler_Validation(t *testing.T) {
 			c, w := newGinContext(http.MethodPost, "/api/deploys", tc.body, nil)
 			createDeployTaskHandler(c, nil)
 
-			if w.Code != tc.wantHTTP {
-				t.Fatalf("HTTP = %d, want %d (body=%s)", w.Code, tc.wantHTTP, w.Body.String())
+			// 统一信封：HTTP 恒 200，业务错误码在 body 的 code 里。
+			// （裸 JSON + HTTP 400 会让前端 axios 拦截器拿不到错误文案）
+			if w.Code != http.StatusOK {
+				t.Fatalf("HTTP = %d, want 200（业务错误走信封）body=%s", w.Code, w.Body.String())
 			}
 			got := decodeError(t, w)
+			if got.Code != http.StatusBadRequest {
+				t.Fatalf("业务 code = %d, want 400 (body=%s)", got.Code, w.Body.String())
+			}
 			if tc.msgContains {
-				if !strings.Contains(got.Error, tc.wantMessage) {
-					t.Fatalf("error = %q, 期望包含 %q", got.Error, tc.wantMessage)
+				if !strings.Contains(got.Message, tc.wantMessage) {
+					t.Fatalf("message = %q, 期望包含 %q", got.Message, tc.wantMessage)
 				}
 				return
 			}
-			if got.Error != tc.wantMessage {
-				t.Fatalf("error = %q, want %q", got.Error, tc.wantMessage)
+			if got.Message != tc.wantMessage {
+				t.Fatalf("message = %q, want %q", got.Message, tc.wantMessage)
 			}
 		})
 	}
@@ -134,12 +139,15 @@ func TestGetDeployTaskHandler_InvalidID(t *testing.T) {
 			c, w := newGinContext(http.MethodGet, "/api/deploys/x", "", gin.Params{{Key: "id", Value: tc.id}})
 			getDeployTaskHandler(c, nil)
 
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("HTTP = %d, want 400", w.Code)
+			if w.Code != http.StatusOK {
+				t.Fatalf("HTTP = %d, want 200（业务错误走信封）", w.Code)
 			}
 			got := decodeError(t, w)
-			if got.Error != "invalid id format" {
-				t.Fatalf("error = %q, want invalid id format", got.Error)
+			if got.Code != http.StatusBadRequest {
+				t.Fatalf("业务 code = %d, want 400", got.Code)
+			}
+			if got.Message != "invalid id format" {
+				t.Fatalf("message = %q, want invalid id format", got.Message)
 			}
 		})
 	}
