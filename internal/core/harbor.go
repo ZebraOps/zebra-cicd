@@ -2,11 +2,37 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
 )
+
+// HarborStatusError 表示 Harbor 返回了非 2xx 状态码。
+//
+// 只把状态码揉进字符串里，调用方就只能靠 err != nil 判断「查不了」，
+// 无法再区分「镜像确实不存在（404）」和「鉴权失败/服务异常（401/403/5xx）」。
+// 带类型后上层可以用 IsHarborNotFound 做判断，同时对日志保持原有的可读格式。
+type HarborStatusError struct {
+	StatusCode int
+	URL        string
+	Body       string
+}
+
+func (e *HarborStatusError) Error() string {
+	return fmt.Sprintf("harbor API error: status=%d, url=%s, body=%s", e.StatusCode, e.URL, e.Body)
+}
+
+// IsHarborNotFound 判断错误是否来自 Harbor 的 404（项目/仓库/artifact 不存在），
+// 对部署链路来说等同于「镜像确实没有推送」，而不是「Harbor 查不了」。
+func IsHarborNotFound(err error) bool {
+	var statusErr *HarborStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusNotFound
+	}
+	return false
+}
 
 type HarborClient struct {
 	baseURL string
@@ -44,7 +70,7 @@ func (h *HarborClient) GetImageTags(project, repository string) ([]HarborTag, er
 	// 这里必须把非 2xx 变成带状态码的错误，让调用方区分「查不到」和「查不了」。
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("harbor API error: status=%d, url=%s, body=%s", resp.StatusCode, u, string(body))
+		return nil, &HarborStatusError{StatusCode: resp.StatusCode, URL: u, Body: string(body)}
 	}
 
 	var data []struct {

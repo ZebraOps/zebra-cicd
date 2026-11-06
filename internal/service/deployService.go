@@ -125,8 +125,19 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 	log.S().Infof("pushing image: project=%s name=%s tag=%s", task.HarborProject, task.ImageName, task.ImageTag)
 
 	// 5. 验证镜像推送
-	if !s.verifyImageInHarbor(task.HarborProject, task.ImageName, task.ImageTag) {
-		s.updateTaskStatus(taskID, TaskStatusFailed, "Harbor镜像验证失败")
+	// C11：verifyImageInHarbor 现在返回 (found, err)。err 表示「Harbor 查不了」（401/403/5xx/网络），
+	// 不能再和「镜像不存在」折叠成同一句「Harbor镜像验证失败」——排障时分不清是鉴权挂了还是真的没推。
+	found, harborErr := s.verifyImageInHarbor(task.HarborProject, task.ImageName, task.ImageTag)
+	if harborErr != nil {
+		msg := harborVerifyFailureMessage(task.HarborProject, task.ImageName, task.ImageTag, harborErr)
+		s.updateTaskStatus(taskID, TaskStatusFailed, msg)
+		log.S().Errorf("Task %d: %s", taskID, msg)
+		return fmt.Errorf("%s", msg)
+	}
+	if !found {
+		msg := fmt.Sprintf("Harbor镜像验证失败: %s/%s:%s 不在 Harbor 标签列表中（镜像未推送）",
+			task.HarborProject, task.ImageName, task.ImageTag)
+		s.updateTaskStatus(taskID, TaskStatusFailed, msg)
 		return fmt.Errorf("harbor image not found: %s/%s:%s", task.HarborProject, task.ImageName, task.ImageTag)
 	}
 
@@ -214,21 +225,33 @@ func (s *DeployService) waitForJenkinsBuild(ctx context.Context, jobName string,
 	}
 }
 
-// verifyImageInHarbor 验证Harbor中的镜像
-func (s *DeployService) verifyImageInHarbor(project, imageName, tag string) bool {
+// verifyImageInHarbor 验证Harbor中的镜像，返回 (是否找到目标 tag, 查询错误)。
+//
+// 语义必须拆成两段（C11）：err != nil 表示「Harbor 查不了」，此时无法判定镜像是否存在，
+// 调用方不能把它当成「镜像未推送」；只有 err == nil && found == false 才是真的没推。
+func (s *DeployService) verifyImageInHarbor(project, imageName, tag string) (bool, error) {
 	// 查询Harbor确认镜像已推送
 	tags, err := s.harbor.GetImageTags(project, imageName)
 	if err != nil {
-		log.S().Infof("Error getting image tags from Harbor: %v", err)
-		return false
+		return false, err
 	}
 
 	for _, harborTag := range tags {
 		if harborTag.Name == tag {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
+}
+
+// harborVerifyFailureMessage 把 Harbor 查询错误翻译成任务消息（会进日志，也会作为 Asynq 的重试错误）。
+// 上游错误自带 status，必须原样带上：401/403/5xx 是「查不了」，404 才是「镜像真没推」。
+func harborVerifyFailureMessage(project, imageName, tag string, err error) string {
+	ref := fmt.Sprintf("%s/%s:%s", project, imageName, tag)
+	if core.IsHarborNotFound(err) {
+		return fmt.Sprintf("Harbor镜像验证失败: %s 在 Harbor 中不存在（404），判定为镜像未推送: %v", ref, err)
+	}
+	return fmt.Sprintf("Harbor镜像验证失败: 调用 Harbor 接口异常（%s 鉴权失败或服务不可用），无法确认镜像是否推送，请检查 Harbor 凭证/服务状态: %v", ref, err)
 }
 
 // deployToK8s 部署到K8s集群

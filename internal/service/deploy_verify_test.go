@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,55 +15,90 @@ import (
 
 // TestVerifyImageInHarbor 覆盖"镜像是否真的推到 Harbor"的判定：
 // 只有 tag 名单里出现目标 tag 才算成功。
+//
+// C11：401/403/5xx/404 必须让 err 非 nil，且任务消息里要能看到上游状态码，
+// 不能把「Harbor 查不了」折叠成「镜像未推送」。
 func TestVerifyImageInHarbor(t *testing.T) {
 	cases := []struct {
-		name    string
-		handler http.HandlerFunc
-		tag     string
-		want    bool
+		name       string
+		handler    http.HandlerFunc
+		tag        string
+		wantFound  bool
+		wantErr    bool
+		wantStatus string // 期望出现在错误与任务消息里的状态码
+		wantMsg    string // 任务消息里必须出现的中文判定
 	}{
 		{
 			name: "tag 命中",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, `[{"tags":[{"name":"20241104123045"},{"name":"latest"}]}]`)
 			},
-			tag:  "20241104123045",
-			want: true,
+			tag:       "20241104123045",
+			wantFound: true,
 		},
 		{
 			name: "tag 未命中",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, `[{"tags":[{"name":"latest"}]}]`)
 			},
-			tag:  "20241104123045",
-			want: false,
+			tag:       "20241104123045",
+			wantFound: false,
 		},
 		{
 			name: "Harbor 返回空列表",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, `[]`)
 			},
-			tag:  "20241104123045",
-			want: false,
+			tag:       "20241104123045",
+			wantFound: false,
 		},
 		{
+			// 响应体不是 JSON 属于「查不了」，同样必须以 err 暴露。
 			name: "Harbor 返回非法 JSON",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, `not-json`)
 			},
-			tag:  "20241104123045",
-			want: false,
+			tag:       "20241104123045",
+			wantFound: false,
+			wantErr:   true,
 		},
 		{
-			// C7：401 现在会以带状态码的 error 暴露，不能再被当成「标签列表为空」静默吞掉。
-			// 验证结果仍是 false（无法确认镜像存在），但错误必须能被上层看到。
+			// C11：401 是「查不了 Harbor」，消息里要有 status=401 和鉴权提示，而不是「镜像未推送」。
 			name: "Harbor 鉴权失败 401",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusUnauthorized)
 				fmt.Fprint(w, `{"errors":[{"code":"UNAUTHORIZED"}]}`)
 			},
-			tag:  "20241104123045",
-			want: false,
+			tag:        "20241104123045",
+			wantFound:  false,
+			wantErr:    true,
+			wantStatus: "status=401",
+			wantMsg:    "鉴权失败或服务不可用",
+		},
+		{
+			name: "Harbor 服务异常 500",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, `internal error`)
+			},
+			tag:        "20241104123045",
+			wantFound:  false,
+			wantErr:    true,
+			wantStatus: "status=500",
+			wantMsg:    "鉴权失败或服务不可用",
+		},
+		{
+			// 404 才是「镜像真没推」，消息仍然要带 404 方便确认。
+			name: "Harbor 中不存在 404",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"errors":[{"code":"NOT_FOUND"}]}`)
+			},
+			tag:        "20241104123045",
+			wantFound:  false,
+			wantErr:    true,
+			wantStatus: "status=404",
+			wantMsg:    "镜像未推送",
 		},
 	}
 
@@ -72,8 +108,28 @@ func TestVerifyImageInHarbor(t *testing.T) {
 			defer srv.Close()
 
 			svc := &DeployService{harbor: core.NewHarborClient(srv.URL)}
-			if got := svc.verifyImageInHarbor("zebra", "calc-api", tc.tag); got != tc.want {
-				t.Fatalf("verifyImageInHarbor = %v, want %v", got, tc.want)
+			found, err := svc.verifyImageInHarbor("zebra", "calc-api", tc.tag)
+			if found != tc.wantFound {
+				t.Fatalf("found = %v, want %v", found, tc.wantFound)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("期望返回 Harbor 查询错误，实际为 nil")
+				}
+				if !strings.Contains(err.Error(), tc.wantStatus) {
+					t.Errorf("错误 = %q, 应包含 %q", err.Error(), tc.wantStatus)
+				}
+				msg := harborVerifyFailureMessage("zebra", "calc-api", tc.tag, err)
+				if !strings.Contains(msg, tc.wantStatus) {
+					t.Errorf("任务消息 = %q, 应包含上游状态 %q", msg, tc.wantStatus)
+				}
+				if !strings.Contains(msg, tc.wantMsg) {
+					t.Errorf("任务消息 = %q, 应包含判定 %q", msg, tc.wantMsg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("期望 err = nil，实际 %v", err)
 			}
 		})
 	}
