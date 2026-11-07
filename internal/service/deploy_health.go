@@ -10,6 +10,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -96,6 +97,28 @@ func (s *DeployService) waitForRollout(ctx context.Context, clientset kubernetes
 	}
 }
 
+// currentPodTemplateHash 找到「与 Deployment 当前模板一致」的 ReplicaSet 的 pod-template-hash。
+//
+// 为什么需要：Deployment 名下会残留多个历史 ReplicaSet，它们的 Pod 可能卡在
+// ImagePullBackOff（比如上一版镜像名写错）。只看 selector 会把那些"早就该被替换"的
+// 旧 Pod 也当成新版本的 Pod，于是新版本明明起来了，发布还被判失败。
+func currentPodTemplateHash(ctx context.Context, clientset kubernetes.Interface, dep *appsv1.Deployment) string {
+	rss, err := clientset.AppsV1().ReplicaSets(dep.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return ""
+	}
+	for _, rs := range rss.Items {
+		if !metav1.IsControlledBy(&rs, dep) {
+			continue
+		}
+		if !apiequality.Semantic.DeepEqual(rs.Spec.Template, dep.Spec.Template) {
+			continue
+		}
+		return rs.Labels["pod-template-hash"]
+	}
+	return ""
+}
+
 // fatalPodState 找该 Deployment 下有没有「不会自己好」的容器状态。
 // 只看等待原因：Pod 还在 ContainerCreating、Pending 都属于正常过程。
 func (s *DeployService) fatalPodState(ctx context.Context, clientset kubernetes.Interface, dep *appsv1.Deployment) (reason, podName string, found bool) {
@@ -111,7 +134,13 @@ func (s *DeployService) fatalPodState(ctx context.Context, clientset kubernetes.
 		return "", "", false
 	}
 
+	hash := currentPodTemplateHash(ctx, clientset, dep)
+
 	for _, pod := range pods.Items {
+		// 只认当前模板那批 Pod；旧 ReplicaSet 的残留 Pod 不参与判定
+		if hash != "" && pod.Labels["pod-template-hash"] != hash {
+			continue
+		}
 		for _, cs := range pod.Status.ContainerStatuses {
 			if cs.State.Waiting == nil {
 				continue
@@ -133,7 +162,7 @@ const healthCheckTimeout = 30 * time.Second
 // 为什么需要：K8s 的 readiness 只说明容器活着；应用可能 500、依赖没连上。
 // 走 API Server 的 Pod proxy 发请求，不要求控制面能直连 Pod IP
 // （kind 里 Pod 在 Docker 网络中，CICD 容器根本路由不过去）。
-func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset kubernetes.Interface, ns string, dep *appsv1.Deployment, healthType, healthURL string, fallbackPort int) (string, error) {
+func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset kubernetes.Interface, ns string, dep *appsv1.Deployment, healthType, healthURL string, fallbackPort int, allPods bool) (string, error) {
 	if healthURL == "" || (healthType != "" && healthType != "http") {
 		return "", nil // 没配就跳过，不假装检查过
 	}
@@ -163,19 +192,45 @@ func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset ku
 	for {
 		pods, err := clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
 		if err == nil {
+			hash := currentPodTemplateHash(ctx, clientset, dep)
+			readyPods := make([]string, 0, len(pods.Items))
 			for _, pod := range pods.Items {
-				if !podReady(pod) {
+				if hash != "" && pod.Labels["pod-template-hash"] != hash {
+					continue // 旧版本 Pod 不参与健康检查
+				}
+				if podReady(pod) {
+					readyPods = append(readyPods, pod.Name)
+				}
+			}
+
+			// allPods=false（默认）：探一个通过就算过，快
+			// allPods=true：所有 Ready Pod 都要通过，慢但能发现"个别副本是坏的"
+			passed := 0
+			failed := ""
+			for _, podName := range readyPods {
+				code, err := proxyGet(ctx, clientset, ns, podName, port, path)
+				if err == nil && code >= 200 && code < 300 {
+					passed++
+					if !allPods {
+						return fmt.Sprintf("健康检查通过（GET %s %d）", path, code), nil
+					}
 					continue
 				}
-				code, err := proxyGet(ctx, clientset, ns, pod.Name, port, path)
-				if err == nil && code >= 200 && code < 300 {
-					return fmt.Sprintf("健康检查通过（GET %s %d）", path, code), nil
-				}
 				if err != nil {
-					lastErr = err.Error()
+					failed = fmt.Sprintf("%s: %v", podName, err)
 				} else {
-					lastErr = fmt.Sprintf("GET %s 返回 %d", path, code)
+					failed = fmt.Sprintf("%s: GET %s 返回 %d", podName, path, code)
 				}
+				break
+			}
+
+			if allPods && len(readyPods) > 0 {
+				if failed == "" && passed == len(readyPods) {
+					return fmt.Sprintf("健康检查通过（%d/%d Pod，GET %s）", passed, len(readyPods), path), nil
+				}
+				lastErr = failed
+			} else if failed != "" {
+				lastErr = failed
 			}
 		}
 

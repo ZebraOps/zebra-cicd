@@ -58,6 +58,12 @@ type ApplicationDeploymentRequest struct {
 	// 所以这两个必须跟着「应用 × 环境」走，不能每次发布临时手选。
 	K8sClusterID *uint  `gorm:"comment:K8s集群ID" json:"k8s_cluster_id"`
 	K8sNamespace string `gorm:"size:100;comment:目标命名空间（留空用集群默认）" json:"k8s_namespace"`
+
+	// 两个可选的发布策略，默认关闭：默认行为简单可预期，需要的人自己打开。
+	// HealthCheckAllPods：健康检查巡所有 Ready Pod（默认只探一个，快）
+	// AutoRollbackOnFailure：部署阶段失败时自动回滚到上一个成功版本
+	HealthCheckAllPods    bool `gorm:"default:false;comment:健康检查覆盖全部Pod" json:"health_check_all_pods"`
+	AutoRollbackOnFailure bool `gorm:"default:false;comment:部署失败自动回滚" json:"auto_rollback_on_failure"`
 }
 
 type ApplicationDeploymentResponse struct {

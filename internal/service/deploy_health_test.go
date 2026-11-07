@@ -52,7 +52,7 @@ func TestCheckApplicationHealth_SkipsWhenNotConfigured(t *testing.T) {
 		{"http", ""},
 		{"tcp", "/health"},
 	} {
-		msg, err := svc.checkApplicationHealth(context.Background(), fake.NewSimpleClientset(dep), "default", dep, tc.typ, tc.url, 8000)
+		msg, err := svc.checkApplicationHealth(context.Background(), fake.NewSimpleClientset(dep), "default", dep, tc.typ, tc.url, 8000, false)
 		if err != nil || msg != "" {
 			t.Fatalf("typ=%q url=%q 应跳过，got msg=%q err=%v", tc.typ, tc.url, msg, err)
 		}

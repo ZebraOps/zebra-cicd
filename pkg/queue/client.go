@@ -43,7 +43,10 @@ func (c *Client) EnqueueDeployTask(taskID uint) error {
 		TypeDeployTask,
 		payload,
 		asynq.TaskID(fmt.Sprintf("deploy:%d", taskID)),
-		asynq.MaxRetry(3),
+		// 不自动重试：一次失败会重跑整条流水线（Jenkins 再构建一遍），
+		// 状态在 BUILDING/DEPLOYING 之间来回翻，互斥锁也跟着疯，
+		// 自动回滚还可能被触发多次。要重试由人点「重新发布」。
+		asynq.MaxRetry(0),
 		asynq.Timeout(35*time.Minute),
 		asynq.Queue("deploy"),
 	)

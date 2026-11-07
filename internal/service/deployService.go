@@ -440,7 +440,11 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 
 	// 7. 部署到K8s
 	if err := s.deployToK8s(&task); err != nil {
-		s.updateTaskStatus(taskID, TaskStatusFailed, fmt.Sprintf("K8s部署失败: %v", err))
+		msg := fmt.Sprintf("K8s部署失败: %v", err)
+		// 只有本次真的把状态落成 FAILED 才回滚：避免重试/并发重复回滚
+		if s.updateTaskStatusOk(taskID, TaskStatusFailed, msg) {
+			s.maybeAutoRollback(&task, msg)
+		}
 		return err
 	}
 
@@ -596,6 +600,10 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 	var app model.Application
 	_ = s.db.First(&app, task.ProjectID).Error
 
+	// 发布策略来自「应用 × 环境」的部署配置，默认全关
+	cfg := s.deployConfigFor(task.ProjectID, task.EnvID)
+	allPods := cfg != nil && cfg.HealthCheckAllPods
+
 	lastProgressAt := time.Time{}
 	progress := func(msg string) {
 		if time.Since(lastProgressAt) < 10*time.Second {
@@ -616,7 +624,7 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 		dep, getErr := clientset.AppsV1().Deployments(t.Namespace).Get(ctx, t.Name, metav1.GetOptions{})
 		if getErr == nil {
 			health, herr := s.checkApplicationHealth(ctx, clientset, t.Namespace, dep,
-				app.HealthCheckType, app.HealthCheckURL, int(app.ListenPort))
+				app.HealthCheckType, app.HealthCheckURL, int(app.ListenPort), allPods)
 			if herr != nil {
 				return herr
 			}
@@ -1120,6 +1128,14 @@ func (s *DeployService) applyDeploymentWithMode(clientset *kubernetes.Clientset,
 		log.S().Infof("Applied Deployment: %s in namespace: %s", deployment.Name, deployment.Namespace)
 	}
 	return result, nil
+}
+
+// updateTaskStatusOk 与 updateTaskStatus 相同，但把「迁移是否真的写成」返回给调用方。
+// 用于那些「只该发生一次」的副作用（例如失败后自动回滚）：状态已被别人改成 FAILED 时
+// 返回 false，避免 Asynq 重试/并发把回滚触发多次。
+func (s *DeployService) updateTaskStatusOk(taskID uint, status, message string) bool {
+	from := s.currentTaskStatus(taskID)
+	return s.applyTaskStatus(taskID, from, status, message)
 }
 
 // updateTaskMessage 只更新任务说明，不动状态。

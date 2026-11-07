@@ -346,6 +346,9 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 	existingDeployment.PlatformCredentialID = req.PlatformCredentialID
 	existingDeployment.K8sClusterID = req.K8sClusterID
 	existingDeployment.K8sNamespace = req.K8sNamespace
+	// 开关必须无条件赋值：false 是合法取值（= 关掉），不能用「有值才覆盖」的写法
+	existingDeployment.HealthCheckAllPods = req.HealthCheckAllPods
+	existingDeployment.AutoRollbackOnFailure = req.AutoRollbackOnFailure
 
 	if err := s.deployRepo.Update(existingDeployment); err != nil {
 		return nil, err
