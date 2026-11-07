@@ -444,8 +444,12 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 		return err
 	}
 
-	// 8. 部署成功
-	s.updateTaskStatus(taskID, TaskStatusSuccess, "部署成功完成")
+	// 8. 部署成功（deployToK8s 会把「已就绪 N/N Pod」写进 task.Message）
+	msg := "部署成功完成"
+	if task.Message != "" {
+		msg = "部署成功完成：" + task.Message
+	}
+	s.updateTaskStatus(taskID, TaskStatusSuccess, msg)
 	return nil
 }
 
@@ -579,7 +583,26 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 	renderedYAML := s.renderTemplate(deploymentTemplate.Content, task)
 
 	// 7. 解析YAML并创建K8s资源
-	return s.applyYAMLResources(clientset, renderedYAML, task)
+	targets, err := s.applyYAMLResources(clientset, renderedYAML, task)
+	if err != nil {
+		return err
+	}
+
+	// 8. 等 Pod 真正就绪：apply 成功只代表对象提交了，Pod 可能还在拉镜像/崩溃重启
+	ctx, cancel := context.WithTimeout(context.Background(), rolloutTimeout())
+	defer cancel()
+	summaries := make([]string, 0, len(targets))
+	for _, t := range targets {
+		summary, err := s.waitForRollout(ctx, clientset, t.Namespace, t.Name, rolloutTimeout())
+		if err != nil {
+			return err
+		}
+		summaries = append(summaries, summary)
+	}
+	if len(summaries) > 0 {
+		task.Message = strings.Join(summaries, "；")
+	}
+	return nil
 }
 
 // getK8sClientByCluster 根据集群信息创建K8s客户端
@@ -623,7 +646,7 @@ func (s *DeployService) renderTemplate(templateContent string, task *model.Deplo
 }
 
 // applyYAMLResources 应用YAML资源到K8s集群
-func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yamlContent string, task *model.DeployTask) error {
+func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yamlContent string, task *model.DeployTask) ([]deploymentTarget, error) {
 	processedContent := strings.ReplaceAll(yamlContent, "\\n", "\n")
 	processedContent = strings.ReplaceAll(processedContent, "\r\n", "\n")
 	processedContent = strings.ReplaceAll(processedContent, "\r", "\n")
@@ -632,6 +655,7 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 
 	// 记录这次实际动了哪些资源：用户问「这次发了什么」时，只给一个 SUCCESS 不够
 	changes := make([]ResourceChange, 0, len(documents))
+	applied := make([]deploymentTarget, 0, 1)
 
 	for _, doc := range documents {
 		doc = strings.TrimSpace(doc)
@@ -641,7 +665,7 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 
 		var rawObj map[string]interface{}
 		if err := yaml.Unmarshal([]byte(doc), &rawObj); err != nil {
-			return fmt.Errorf("YAML 格式错误: %v", err)
+			return nil, fmt.Errorf("YAML 格式错误: %v", err)
 		}
 
 		// ✅ 关键：在这里统一转换所有 key
@@ -652,7 +676,7 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 
 		kind := s.safeExtractValue(rawObj, "kind")
 		if kind == "" {
-			return fmt.Errorf("资源缺少必要字段 (Kind: %s)", kind)
+			return nil, fmt.Errorf("资源缺少必要字段 (Kind: %s)", kind)
 		}
 
 		obj := &unstructured.Unstructured{Object: rawObj}
@@ -661,14 +685,14 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 		case "Namespace":
 			name := s.extractValueFromMetadata(rawObj, "name")
 			if err := s.applyNamespace(clientset, name); err != nil {
-				return err
+				return applied, err
 			}
 			log.S().Infof("Applied Namespace: %s", name)
 		case "ConfigMap":
 			name := s.extractValueFromMetadata(rawObj, "name")
 			ns := s.extractValueFromMetadata(rawObj, "namespace")
 			if err := s.applyConfigMap(name, ns, clientset, obj); err != nil {
-				return err
+				return applied, err
 			}
 			log.S().Infof("Applied ConfigMap: %s/%s", ns, name)
 		case "Deployment":
@@ -681,7 +705,7 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 			beforeImage, exists := snapshotDeployment(clientset, ns, name)
 
 			if err := s.applyDeployment(clientset, obj, task); err != nil {
-				return err
+				return applied, err
 			}
 			action := "created"
 			if exists {
@@ -691,6 +715,7 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 				Kind: "Deployment", Namespace: ns, Name: name,
 				Action: action, Before: beforeImage, After: afterImage,
 			})
+			applied = append(applied, deploymentTarget{Namespace: ns, Name: name})
 			log.S().Infof("Applied Deployment %s/%s (%s → %s)", ns, name, beforeImage, afterImage)
 		case "Service":
 			ns := s.extractValueFromMetadata(rawObj, "namespace")
@@ -699,7 +724,7 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 			}
 			name := s.extractValueFromMetadata(rawObj, "name")
 			if err := s.applyService(clientset, obj); err != nil {
-				return err
+				return applied, err
 			}
 			changes = append(changes, ResourceChange{
 				Kind: "Service", Namespace: ns, Name: name, Action: "applied",
@@ -711,7 +736,7 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 	}
 
 	s.recordTaskChanges(task, changes)
-	return nil
+	return applied, nil
 }
 
 // toJSONCompatibleMap 把任意 YAML 结构收敛成 JSON 原生类型（map[string]interface{} / []interface{} /
@@ -933,6 +958,7 @@ func (s *DeployService) applyService(clientset *kubernetes.Clientset, obj *unstr
 //   - 带端口的 registry：registry:5000/zebra/api:1.0 -> registry:20241104
 //   - digest 引用：        api@sha256:deadbeef      -> api@sha256:20241104
 //   - 无 tag 的镜像：      api                      -> api:tag（这条是唯一正确的）
+//
 // 判定规则：只有「最后一个 / 之后」的冒号才是 tag 分隔符；@ 之后一律是 digest，先剥掉。
 func replaceImageTag(image, tag string) string {
 	name := image

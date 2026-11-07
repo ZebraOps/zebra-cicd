@@ -66,7 +66,7 @@ func TestApplyYAMLResources_Validation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := svc.applyYAMLResources(nil, tc.yaml, nil)
+			_, err := svc.applyYAMLResources(nil, tc.yaml, nil)
 			if tc.wantNoError {
 				if err != nil {
 					t.Fatalf("期望成功，实际错误: %v", err)
