@@ -11,12 +11,90 @@ Zebra-CICD is the CI/CD management service of the ZebraOps cloud-native operatio
 
 - **Multi-resource Management**: Code repos, applications, build/deployment templates, cloud providers, image registries, environments, K8s clusters, and Linux hosts — all in one place
 - **End-to-End Deployment**: GitLab → Jenkins → Harbor → Kubernetes rolling release
-- **Async Task Queue**: Redis + Asynq with concurrent deploy workers and exponential backoff retry
+- **Async Task Queue**: Redis + Asynq. Deploy tasks are **not retried automatically** (`MaxRetry(0)`) — a retry would rebuild, flip statuses back and forth and re-trigger auto-rollback. Failure is terminal; handle it by redeploy or rollback
+- **Application × environment driven**: Jenkins job / templates / image / cluster / namespace all come from the deployment config; missing items block the request before anything runs
+- **Ready means actually ready**: wait for rollout, then probe the app itself through the Pod proxy (expected status / body substring / headers configurable)
+- **Rollback & cancel**: version timeline with rollback to any historical version; in-flight tasks can be cancelled
+- **Batch deploy**: multiple applications to one environment, executed **serially**, stop-on-failure or continue
+- **Auditable**: task initiator, every status transition, and deployment-config changes (with snapshot) are persisted
 - **WebSocket Logs**: Real-time Jenkins build log streaming to the frontend
 - **Nacos Config Center**: Optional integration with Nacos to dynamically deliver sensitive configs (DB URL, tokens, etc.)
 - **Distributed Tracing**: OpenZipkin integration for cross-service trace recording
 - **Structured Logging**: Zap + Lumberjack with JSON format and automatic log rotation
 - **API Documentation**: Swagger UI at `/docs`
+
+## 🚀 Deployment Capabilities
+
+Deployment parameters are not hand-filled anymore. Each «application × environment» defines its Jenkins job,
+build/deploy templates, image, target cluster and namespace in the deployment config. A deploy request only
+picks an application and an environment; `DeployPreflight` resolves everything else and blocks the request
+when something is missing — instead of failing at apply time.
+
+### What one deploy does
+
+```text
+preflight → create task (per app×env mutex) → Jenkins build → push to Harbor
+→ render manifest → server-side apply → wait for rollout → health check → record changed resources
+```
+
+| Step | Behaviour |
+|---|---|
+| Mutex | Only one in-flight task per «application × environment» (pre-check + partial unique index) |
+| Rollout wait | 180s by default (`ZEBRA_DEPLOY_ROLLOUT_TIMEOUT_SECONDS`), progress written to the task message every 10s |
+| Fast fail | ImagePullBackOff / ErrImagePull / CrashLoopBackOff / CreateContainerConfigError fail immediately; only pods of the **current ReplicaSet** are considered, stale bad pods do not poison a new deploy |
+| Health check | After the pods are Ready, probe the app itself through the API-server Pod proxy |
+| Change record | Records which resources were actually touched |
+| On failure | Status FAILED with a human-readable reason; optional auto-rollback to the last successful version |
+
+### Health-check conditions
+
+Default: probe one pod, accept 2xx. All three conditions are optional:
+
+| Field | Meaning |
+|---|---|
+| Expected status | `200` / `200-299` / `200,204` / `200,300-399`; empty = 200-299 |
+| Body contains | e.g. `/readyz` returning `{"status":"ok"}` → put `status` |
+| Headers | one `Key: Value` per line, for authenticated probes |
+
+> `ProxyGet` cannot be used here: it turns non-2xx into an error and drops the status code, so
+> "expect 503 while not ready" is impossible to express. We call the Pod proxy path directly instead.
+
+### Supported resource kinds
+
+| Client | Kinds |
+|---|---|
+| typed client | Deployment / Service / ConfigMap / Namespace |
+| dynamic client (server-side apply) | StatefulSet / DaemonSet / CronJob / Job / Ingress / HPA / Secret / PVC / ServiceAccount / PDB |
+
+Unknown kinds now fail loudly with the supported list — the old behaviour was "log a warning, return success",
+which made people believe the workload was deployed when the cluster had nothing.
+
+### Versions, rollback and cancel
+
+| Capability | Detail |
+|---|---|
+| Version | Each task stores `image_tag`; rollback tasks carry `rollback_from` and a badge |
+| History | `GET /api/deploys/:id/versions` — successful versions of the same app × env, rollback to any of them (skips build) |
+| Auto rollback | Opt-in flag on the deployment config; triggers once, only when the status really becomes FAILED; a failing rollback task never rolls back again |
+| Cancel | `POST /api/deploys/:id/cancel` — `CANCELLED` is terminal, the worker exits at the next stage boundary and the status cannot be overwritten by FAILED |
+
+### Batch deploy (serial)
+
+Multiple applications to the same environment, **one at a time** — parallel rollouts fight for node resources and
+make failures impossible to attribute.
+
+- The whole batch is validated up front: one bad application rejects the batch (no half-deployed state)
+- All tasks are persisted, only the first one is queued; the next is released when the previous reaches a terminal state
+- Failure policy: `stop` (default — remaining tasks are CANCELLED with a reason) or `continue`
+- `ResumeBatches()` runs on the health ticker to release a task the process failed to queue before restarting
+
+### Audit
+
+| Record | Where |
+|---|---|
+| Task initiator | `deploy_tasks.operator` from the gateway's `X-User-Name`; rollbacks record the operator, auto-rollback records `system(auto-rollback)` |
+| Deployment-config changes | `application_deployment_histories` (action / operator / summary / snapshot), `GET /api/application/template/:id/history` |
+| Status transitions | `deploy_task_events`, one row per transition with the reason |
 
 ## 🛠️ Technology Stack
 

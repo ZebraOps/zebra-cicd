@@ -11,12 +11,127 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 
 
 - **多资源管理**：代码仓库、应用服务、构建/部署模板、云厂商、镜像仓库、环境、K8s 集群、Linux 主机一站式管理
 - **全链路部署**：GitLab 拉取代码 → Jenkins 触发构建 → Harbor 推送镜像 → Kubernetes 滚动发布
-- **异步任务队列**：基于 Redis + Asynq，支持并发部署任务与指数退避重试
+- **异步任务队列**：基于 Redis + Asynq；部署任务**不自动重试**（重跑会重复构建、状态来回翻），失败即终态，由人工或自动回滚处理
+- **应用 × 环境驱动**：发布参数由部署配置解析（模板/镜像/集群/命名空间），缺项直接阻断
+- **就绪即健康**：等 Deployment 真正就绪，再经 Pod proxy 探应用自身（状态码/响应体/请求头都可配）
+- **可回滚可取消**：记录版本与改动资源；可回滚到任意历史版本、可取消进行中任务
+- **批量发布**：同一环境多应用串行执行，失败即停或继续可配
+- **可审计**：任务发起人、状态迁移、部署配置变更（含改动后快照）全部落库
 - **WebSocket 日志**：实时推送 Jenkins 构建日志至前端
 - **Nacos 配置中心**：可选集成 Nacos，动态下发数据库连接、Token 等敏感配置
 - **链路追踪**：集成 OpenZipkin，记录跨服务调用链路
 - **结构化日志**：Zap + Lumberjack，支持 JSON 格式日志及自动轮转
 - **接口文档**：Swagger UI，访问 `/docs`
+
+## 🚀 发布能力（应用 × 环境驱动）
+
+发布参数不再靠人填：每个「应用 × 环境」在「应用管理 → 部署配置」里定好 Jenkins 任务、构建/部署模板、镜像、
+目标集群与命名空间；发布时只选应用 + 环境，后端由 `DeployPreflight` 解析出全部参数，有缺失项直接阻断，
+不会等到 apply 才报错。
+
+### 一次发布做了什么
+
+```text
+解析 preflight → 建任务（并发互斥）→ Jenkins 构建 → 推送 Harbor
+→ 渲染模板 → Server-Side Apply → 等 Pod 就绪 → 健康检查 → 记录改动资源
+```
+
+| 环节 | 行为 |
+|---|---|
+| 并发互斥 | 同一「应用 × 环境」只允许一条进行中任务；应用层预检查 + 部分唯一索引兜底 |
+| 就绪等待 | 默认 180s（`ZEBRA_DEPLOY_ROLLOUT_TIMEOUT_SECONDS`），每 10s 把进度写进任务说明 |
+| 快速失败 | ImagePullBackOff / ErrImagePull / CrashLoopBackOff / CreateContainerConfigError 不空等超时；只认**当前 ReplicaSet** 的 Pod，旧 RS 的坏 Pod 不会误伤新发布 |
+| 健康检查 | Pod 就绪后经 API Server 的 Pod proxy 探应用自身（判定条件见下） |
+| 改动记录 | 记录本次实际改了哪些资源 |
+| 失败处理 | 状态落 FAILED 并写明原因；可选自动回滚到上一个成功版本 |
+| 重试 | **不自动重试**（`asynq.MaxRetry(0)`）：重跑会重复构建、状态在 BUILDING/FAILED 间来回翻、还会重复触发自动回滚 |
+
+### 健康检查的判定条件
+
+默认只探一个 Pod、只认 2xx。三种条件都可配，留空即保持默认：
+
+| 字段 | 说明 |
+|---|---|
+| 期望状态码 | `200` / `200-299` / `200,204` / `200,300-399`；留空 = 200-299 |
+| 响应体需包含 | 例如 `/readyz` 返回 `{"status":"ok"}` 时填 `status` |
+| 请求头 | 每行 `Key: Value`（也接受 `Key=Value`），用于带鉴权的探针 |
+
+通过/失败都会把判定依据写进任务说明，失败时附实际响应体片段。
+
+> 实现上不能用 `ProxyGet`：它把非 2xx 变成 error 并丢掉状态码，判不了「期望 503 = 未就绪」。
+> 现在直接打 `RESTClient().Get().AbsPath("/api/v1/namespaces/<ns>/pods/<pod>:<port>/proxy<path>")`。
+
+### 支持 apply 的资源类型
+
+| 客户端 | 资源 |
+|---|---|
+| typed client | Deployment / Service / ConfigMap / Namespace |
+| dynamic client（Server-Side Apply） | StatefulSet / DaemonSet / CronJob / Job / Ingress / HPA / Secret / PVC / ServiceAccount / PDB |
+
+未登记的 kind 会明确报错并列出支持清单——旧实现是「打一行 warn 然后当成功」，
+用户以为发上去了，集群里什么都没有。
+
+### 改动记录长什么样
+
+```text
+ConfigMap    default/zebra-demo-config   更新   → 修改 LOG_LEVEL；删除 FEATURE_X
+Service      default/zebra-demo          更新   type=ClusterIP ports=8000→8000/TCP
+Deployment   default/zebra-demo          更新   todo-service:...12950 → ...13228
+StatefulSet  default/zebra-demo-cache    已应用
+```
+
+### 版本、回滚与取消
+
+| 能力 | 说明 |
+|---|---|
+| 版本 | 任务记录 `image_tag`；回滚任务带 `rollback_from` 与「回滚」标记 |
+| 历史版本 | `GET /api/deploys/:id/versions`：同应用同环境的成功版本时间线，可回滚到任意一条（跳过构建） |
+| 一键回滚 | 回到上一个成功版本 |
+| 自动回滚 | 部署配置里的开关（默认关）；只在状态真正落 FAILED 时触发一次，回滚任务自身失败不再回滚 |
+| 取消 | `POST /api/deploys/:id/cancel`：`CANCELLED` 是终态，worker 在阶段边界与等待循环里读到就退出，取消后不会被 FAILED 覆盖 |
+
+状态机：
+
+```text
+PENDING   -> BUILDING | FAILED | CANCELLED
+BUILDING  -> PUSHING  | FAILED | CANCELLED
+PUSHING   -> DEPLOYING| FAILED | BUILDING | CANCELLED
+DEPLOYING -> SUCCESS  | FAILED | BUILDING | CANCELLED
+FAILED    -> BUILDING
+SUCCESS / CANCELLED -> 终态
+```
+
+### 批量发布（串行）
+
+同一环境多个应用**串行**执行，不是并行——并行会把集群同时推向多个滚动更新、出问题也判断不出是哪一步。
+
+- 建批次时整批校验 preflight，任何一条不合格就整批拒绝，不留半个批次
+- 全部任务一次落库，只让第 1 条入队；一条到终态才放行下一条
+- 失败策略：`stop`（默认，后面的标 CANCELLED 并写明原因）/ `continue`
+- `ResumeBatches()` 挂在巡检里：进程重启后补放漏掉的那一条
+
+| 接口 | 用途 |
+|---|---|
+| `POST /api/deploys/batch` | 建批次（env + 应用列表 + 失败策略） |
+| `GET /api/deploys/batch/:batchID` | 批次详情与进度汇总 |
+| `POST /api/deploys/batch/:batchID/cancel` | 取消整批 |
+
+### 审计
+
+| 记录 | 位置 |
+|---|---|
+| 任务发起人 | `deploy_tasks.operator`，取网关注入的 `X-User-Name`；回滚记操作人，自动回滚记 `system(auto-rollback)` |
+| 部署配置变更 | `application_deployment_histories`：动作 / 操作人 / 摘要 / 改动后快照，`GET /api/application/template/:id/history` |
+| 状态迁移 | `deploy_task_events`：每次状态变化的 from/to 与原因 |
+
+### 两个默认关闭的策略开关
+
+| 开关 | 打开后 |
+|---|---|
+| 健康检查覆盖全部 Pod | 所有 Ready Pod 都要通过（默认只探一个，快） |
+| 部署失败自动回滚 | 部署 / Pod 就绪 / 健康检查失败时回滚到上一个成功版本 |
+
+默认关闭是有意的：不同团队对「部署成功」的定义不同，默认行为要保持简单可预期。
 
 ## 📌 两个容易踩的规则（2026-11 修复）
 
@@ -84,6 +199,17 @@ ZebraCICD/
 │   ├── handler/          # GORM 数据库 CRUD
 │   ├── model/            # 数据模型（GORM + JSON）
 │   ├── service/          # 业务编排（构建、部署、应用等）
+│   │   ├── deployService.go      # 主流水线：构建→推送→apply→就绪→健康检查
+│   │   ├── deployPreflight.go    # 应用×环境 → 发布参数解析与阻断项
+│   │   ├── deploy_health.go      # 就绪等待 + 快速失败
+│   │   ├── deploy_health_spec.go # 期望状态码/响应体/请求头判定 + Pod proxy 请求
+│   │   ├── deploy_changes.go     # YAML→JSON 安全转换 + 资源改动对比
+│   │   ├── deploy_apply_extra.go # dynamic client apply（StatefulSet/CronJob/Ingress…）
+│   │   ├── deploy_preview.go     # 发布前 dry-run 预览
+│   │   ├── deploy_autorollback.go# 失败自动回滚的三条件判定
+│   │   ├── deploy_batch.go       # 批量发布：批次创建/串行推进/重启补放
+│   │   ├── deploy_cancel.go      # 取消任务 + 版本时间线
+│   │   └── deployment_history.go # 部署配置变更审计
 │   ├── types/            # 公共类型与统一响应结构
 │   └── worker/           # Asynq Worker（异步部署任务处理）
 ├── pkg/
@@ -232,7 +358,8 @@ kubectl create token zebra-sa --duration=87600h
 
 ## 🧪 测试与质量现状
 
-- **无 Go 单元测试**。`go build ./...` 必须通过（`GOTMPDIR` 指向本地临时目录，Windows 下偶发权限问题）。
+- **Go 单元测试 386 个 / 8 个包**，`go test ./...` 全绿；`go build ./...` 必须通过（`GOTMPDIR` 指向本地临时目录，Windows 下偶发权限问题）。
+  发布链路的行为都有守护用例：状态机迁移、就绪等待与快速失败、健康检查判定、自动回滚三条件、YAML→JSON 类型收敛、变更历史不建外键（否则删不掉配置）、批次串行与失败即停。
 - 写操作验证规则有守护测试：`ZebraAgent/tests/test_verify_coverage.py`（每条写操作必须有规则或明确标注不可验证）。
 - 真实链路验证：kind 集群（context `kind-zebra`）上做过删 Pod、Deployment 滚动重启、改应用（`/readyz` → `/healthz`）等端到端演练，含审批与回滚。
 
@@ -241,7 +368,9 @@ kubectl create token zebra-sa --duration=87600h
 - **3 个写操作不可验证**（exec / connect 类），只能靠人看。
 - **41 条 weak 验证**：只证明「接口通了」，没证明「结果对了」。
 - **Jenkins 集成强依赖网络可达**，超时/凭据错误都表现为笼统的 500。
-- **无并发控制**：两个审批单同时改同一个应用，后执行的覆盖前者。
+- **同应用同环境的发布已互斥**（应用层预检查 + 部分唯一索引），但**不同应用同时改同一份 ConfigMap 仍会互相覆盖**。
+- **批次不能中途调整顺序**：建好顺序固定，只能取消整批重发；也还不能「从失败那条重试」。
+- **健康检查的请求头只能写静态值**：不支持引用集群 Secret，带鉴权的探针需要把 token 明文写进应用配置。
 
 ---
 
