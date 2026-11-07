@@ -173,6 +173,16 @@ SUCCESS / CANCELLED -> 终态
 
 页面上是「代码仓库」行内的**同步仓库**按钮，弹窗给出「拉取 / 新增 / 更新 / 跳过」四个数。
 
+也可以在「项目管理」里按项目挑：`GET /api/git-servers/:id/projects?search=&page=&size=10`
+（服务端分页 + 搜索，带 `imported` 标记）→ `POST /api/git-servers/:id/import-repos {project_ids}` 只导入勾选的。
+
+### 构建任务的 Git 引用从哪来
+
+`GET /api/deploys/git-refs?application_id=&env_id=`：应用 → 仓库 → 仓库所属**代码仓库站点** → 拉分支或标签。
+用分支还是标签，取部署配置里的 `build_source`，用户不用自己判断。
+仓库没关联站点时直接返回可读错误（"请先在项目管理里从代码仓库导入或同步一次"），前端退回手填。
+
+
 > 注意：测试是从 **CICD 服务所在网络**发起的。如果 CICD 跑在容器里，`127.0.0.1` 指的是容器自己，
 > 要填宿主或站点的真实地址（容器内访问宿主可用 `host.docker.internal`）。
 
