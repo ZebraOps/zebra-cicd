@@ -113,6 +113,66 @@ func syncReposHandler(c *gin.Context, svc *service.GitServerService) {
 	types.Success(c, res)
 }
 
+// listGitProjectsHandler 浏览站点里的项目（导入用：分页 + 关键字搜索）
+func listGitProjectsHandler(c *gin.Context, svc *service.GitServerService) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "无效的 ID")
+		return
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "10"))
+	items, total, err := svc.ListProjects(uint(id), c.Query("search"), page, size)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"records": items, "total": total, "page": page, "size": size})
+}
+
+// listGitRefsHandler 列项目的分支或标签（构建任务选 Git 引用用）
+func listGitRefsHandler(c *gin.Context, svc *service.GitServerService) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "无效的 ID")
+		return
+	}
+	projectID, err := strconv.Atoi(c.Query("project_id"))
+	if err != nil || projectID <= 0 {
+		types.Error(c, http.StatusBadRequest, "缺少 project_id")
+		return
+	}
+	kind := c.DefaultQuery("kind", "branch")
+	refs, err := svc.ListRefs(uint(id), projectID, kind)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"kind": kind, "refs": refs})
+}
+
+// importGitProjectsHandler 把选中的站点项目导入项目列表
+func importGitProjectsHandler(c *gin.Context, svc *service.GitServerService) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "无效的 ID")
+		return
+	}
+	var req struct {
+		ProjectIDs []int `json:"project_ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := svc.ImportProjects(uint(id), req.ProjectIDs)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, res)
+}
+
 // RegisterGitServerRoutes 注册代码仓库服务相关路由
 func RegisterGitServerRoutes(r *gin.Engine, svc *service.GitServerService) {
 	g := r.Group("/api/git-servers")
@@ -124,5 +184,9 @@ func RegisterGitServerRoutes(r *gin.Engine, svc *service.GitServerService) {
 		g.POST("/test", func(c *gin.Context) { testGitServerDraftHandler(c, svc) })
 		g.POST("/:id/test", func(c *gin.Context) { testGitServerHandler(c, svc) })
 		g.POST("/:id/sync-repos", func(c *gin.Context) { syncReposHandler(c, svc) })
+		// 浏览站点里的项目 / 分支 / 标签（导入与选 Git 引用用）
+		g.GET("/:id/projects", func(c *gin.Context) { listGitProjectsHandler(c, svc) })
+		g.GET("/:id/refs", func(c *gin.Context) { listGitRefsHandler(c, svc) })
+		g.POST("/:id/import-repos", func(c *gin.Context) { importGitProjectsHandler(c, svc) })
 	}
 }

@@ -167,6 +167,23 @@ func cancelBatchHandler(c *gin.Context, svc *service.DeployService) {
 	types.Success(c, gin.H{"cancelled": n})
 }
 
+// gitRefsHandler 选完「应用 + 环境」后，按部署配置的构建源拉分支或标签
+func gitRefsHandler(c *gin.Context, svc *service.DeployService) {
+	appID, _ := strconv.ParseUint(c.Query("application_id"), 10, 64)
+	envID, _ := strconv.ParseUint(c.Query("env_id"), 10, 64)
+	if appID == 0 || envID == 0 {
+		types.Error(c, http.StatusBadRequest, "application_id 与 env_id 必填")
+		return
+	}
+	kind, refs, err := svc.GitRefsForApplication(uint(appID), uint(envID), c.Query("kind"))
+	if err != nil {
+		// 拉不到不算致命：前端退回手填，别把整个表单卡死
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"kind": kind, "refs": refs})
+}
+
 func getDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
@@ -502,6 +519,11 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		// 发布前参数解析（应用 + 环境 → Jenkins/模板/镜像）
 		g.GET("/preflight", func(c *gin.Context) {
 			getDeployPreflightHandler(c, svc)
+		})
+
+		// 选完应用+环境后拉分支/标签（构建任务表单里的「Git 引用」）
+		g.GET("/git-refs", func(c *gin.Context) {
+			gitRefsHandler(c, svc)
 		})
 
 		// C18：以历史任务为模板重新发布

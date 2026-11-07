@@ -71,68 +71,17 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 			continue
 		}
 
-		language := fetchProjectLanguage(*g, p.ID)
-
-		var existing model.Repo
-		findErr := s.db.Where("git_server_id = ? AND external_id = ?", g.ID, p.ID).First(&existing).Error
-		if findErr != nil && findErr != gorm.ErrRecordNotFound {
-			return nil, findErr
-		}
-		// 老数据没有 git_server_id/external_id：用仓库地址认领，避免同步后出现重复行。
-		// 地址要归一化再比——手工建的记录常写成 .../todo-service 而没有 .git 后缀。
-		if findErr == gorm.ErrRecordNotFound {
-			norm := normalizeRepoURL(p.HTTPURLToRepo)
-			var candidates []model.Repo
-			if e := s.db.Where("repo_url ILIKE ?", "%"+lastPathSegment(norm)+"%").Limit(20).Find(&candidates).Error; e == nil {
-				for _, c := range candidates {
-					if normalizeRepoURL(c.RepoURL) == norm {
-						existing, findErr = c, nil
-						break
-					}
-				}
-			}
-		}
-
-		if findErr == gorm.ErrRecordNotFound {
-			repo := model.Repo{
-				CName:          uniqueRepoName(s.db, p.Name, p.PathWithNamespace),
-				EName:          uniqueRepoName(s.db, p.Path, p.PathWithNamespace),
-				RepoURL:        p.HTTPURLToRepo,
-				RepoSSHURL:     p.SSHURLToRepo,
-				RepoDesc:       p.Description,
-				RepoNumber:     fmt.Sprint(p.ID),
-				RepoLanguage:   language,
-				GitServerID:    g.ID,
-				ExternalID:     p.ID,
-				DefaultBranch:  defaultIfEmpty(p.DefaultBranch, g.DefaultBranch),
-				RepoDeployType: "k8s",
-			}
-			if err := s.db.Create(&repo).Error; err != nil {
-				res.Skipped++
-				res.Details = append(res.Details, fmt.Sprintf("%s: 创建失败（%v）", p.PathWithNamespace, err))
-				continue
-			}
-			res.Created++
-			continue
-		}
-
-		existing.RepoURL = p.HTTPURLToRepo
-		existing.RepoSSHURL = p.SSHURLToRepo
-		existing.RepoDesc = p.Description
-		existing.RepoNumber = fmt.Sprint(p.ID)
-		existing.GitServerID = g.ID
-		existing.ExternalID = p.ID
-		existing.DefaultBranch = defaultIfEmpty(p.DefaultBranch, g.DefaultBranch)
-		// 语言只在拿到时覆盖：拿不到（空）就保留本地已有值，别把手工填的清掉
-		if language != "" {
-			existing.RepoLanguage = language
-		}
-		if err := s.db.Save(&existing).Error; err != nil {
+		created, err := s.upsertRepo(*g, p)
+		if err != nil {
 			res.Skipped++
-			res.Details = append(res.Details, fmt.Sprintf("%s: 更新失败（%v）", p.PathWithNamespace, err))
+			res.Details = append(res.Details, fmt.Sprintf("%s: %v", p.PathWithNamespace, err))
 			continue
 		}
-		res.Updated++
+		if created {
+			res.Created++
+		} else {
+			res.Updated++
+		}
 	}
 
 	g.LastTestAt = timeutil.Now()
@@ -279,4 +228,65 @@ func normalizeLanguage(lang string) string {
 		return "dockerfile"
 	}
 	return strings.ToLower(lang)
+}
+
+// upsertRepo 把一个站点项目写进 repos：按 external_id 认领，认不到再按地址归一化认领。
+// 返回 created=true 表示是新建的。
+func (s *GitServerService) upsertRepo(g model.GitServer, p gitlabProject) (created bool, err error) {
+	language := fetchProjectLanguage(g, p.ID)
+
+	var existing model.Repo
+	findErr := s.db.Where("git_server_id = ? AND external_id = ?", g.ID, p.ID).First(&existing).Error
+	if findErr != nil && findErr != gorm.ErrRecordNotFound {
+		return false, findErr
+	}
+	if findErr == gorm.ErrRecordNotFound {
+		// 老数据没有 external_id：用归一化后的地址认领，避免同步后出现重复行
+		norm := normalizeRepoURL(p.HTTPURLToRepo)
+		var candidates []model.Repo
+		if e := s.db.Where("repo_url ILIKE ?", "%"+lastPathSegment(norm)+"%").Limit(20).Find(&candidates).Error; e == nil {
+			for _, c := range candidates {
+				if normalizeRepoURL(c.RepoURL) == norm {
+					existing, findErr = c, nil
+					break
+				}
+			}
+		}
+	}
+
+	if findErr == gorm.ErrRecordNotFound {
+		repo := model.Repo{
+			CName:          uniqueRepoName(s.db, p.Name, p.PathWithNamespace),
+			EName:          uniqueRepoName(s.db, p.Path, p.PathWithNamespace),
+			RepoURL:        p.HTTPURLToRepo,
+			RepoSSHURL:     p.SSHURLToRepo,
+			RepoDesc:       p.Description,
+			RepoNumber:     fmt.Sprint(p.ID),
+			RepoLanguage:   language,
+			GitServerID:    g.ID,
+			ExternalID:     p.ID,
+			DefaultBranch:  defaultIfEmpty(p.DefaultBranch, g.DefaultBranch),
+			RepoDeployType: "k8s",
+		}
+		if err := s.db.Create(&repo).Error; err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	existing.RepoURL = p.HTTPURLToRepo
+	existing.RepoSSHURL = p.SSHURLToRepo
+	existing.RepoDesc = p.Description
+	existing.RepoNumber = fmt.Sprint(p.ID)
+	existing.GitServerID = g.ID
+	existing.ExternalID = p.ID
+	existing.DefaultBranch = defaultIfEmpty(p.DefaultBranch, g.DefaultBranch)
+	// 语言只在拿到时覆盖：拿不到就保留本地已有值
+	if language != "" {
+		existing.RepoLanguage = language
+	}
+	if err := s.db.Save(&existing).Error; err != nil {
+		return false, err
+	}
+	return false, nil
 }
