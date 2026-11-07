@@ -33,15 +33,15 @@ func newDeployment(ns, name string, replicas int32, generation int64) *appsv1.De
 func TestWaitForRollout_Ready(t *testing.T) {
 	dep := newDeployment("default", "demo", 1, 2)
 	dep.Status = appsv1.DeploymentStatus{
-		ObservedGeneration: 2,
-		UpdatedReplicas:    1,
-		AvailableReplicas:  1,
+		ObservedGeneration:  2,
+		UpdatedReplicas:     1,
+		AvailableReplicas:   1,
 		UnavailableReplicas: 0,
 	}
 	client := fake.NewSimpleClientset(dep)
 
 	svc := &DeployService{}
-	summary, err := svc.waitForRollout(context.Background(), client, "default", "demo", 5*time.Second)
+	summary, err := svc.waitForRollout(context.Background(), client, "default", "demo", 5*time.Second, nil)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -68,7 +68,7 @@ func TestWaitForRollout_FailsFastOnImagePullBackOff(t *testing.T) {
 
 	svc := &DeployService{}
 	start := time.Now()
-	_, err := svc.waitForRollout(context.Background(), client, "default", "demo", 60*time.Second)
+	_, err := svc.waitForRollout(context.Background(), client, "default", "demo", 60*time.Second, nil)
 	if err == nil {
 		t.Fatal("期望报错，实际为 nil")
 	}
@@ -96,7 +96,7 @@ func TestWaitForRollout_ContainerCreatingIsNotFatal(t *testing.T) {
 	client := fake.NewSimpleClientset(dep, pod)
 
 	svc := &DeployService{}
-	_, err := svc.waitForRollout(context.Background(), client, "default", "demo", 3*time.Second)
+	_, err := svc.waitForRollout(context.Background(), client, "default", "demo", 3*time.Second, nil)
 	if err == nil || !strings.Contains(err.Error(), "超时") {
 		t.Fatalf("err = %v, 期望是超时（而不是被判成致命失败）", err)
 	}

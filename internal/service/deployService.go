@@ -591,11 +591,38 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 	// 8. 等 Pod 真正就绪：apply 成功只代表对象提交了，Pod 可能还在拉镜像/崩溃重启
 	ctx, cancel := context.WithTimeout(context.Background(), rolloutTimeout())
 	defer cancel()
+
+	// 就绪过程中的进度写进 message：任务停在 DEPLOYING 时用户能看出还在等，不是卡死
+	var app model.Application
+	_ = s.db.First(&app, task.ProjectID).Error
+
+	lastProgressAt := time.Time{}
+	progress := func(msg string) {
+		if time.Since(lastProgressAt) < 10*time.Second {
+			return // 别每 5 秒写一次库
+		}
+		lastProgressAt = time.Now()
+		s.updateTaskMessage(task.ID, msg)
+	}
+
 	summaries := make([]string, 0, len(targets))
 	for _, t := range targets {
-		summary, err := s.waitForRollout(ctx, clientset, t.Namespace, t.Name, rolloutTimeout())
+		summary, err := s.waitForRollout(ctx, clientset, t.Namespace, t.Name, rolloutTimeout(), progress)
 		if err != nil {
 			return err
+		}
+
+		// 9. Pod Ready 之后再探一次应用自身的健康检查（readiness 不代表应用真能用）
+		dep, getErr := clientset.AppsV1().Deployments(t.Namespace).Get(ctx, t.Name, metav1.GetOptions{})
+		if getErr == nil {
+			health, herr := s.checkApplicationHealth(ctx, clientset, t.Namespace, dep,
+				app.HealthCheckType, app.HealthCheckURL, int(app.ListenPort))
+			if herr != nil {
+				return herr
+			}
+			if health != "" {
+				summary = summary + "，" + health
+			}
 		}
 		summaries = append(summaries, summary)
 	}
@@ -1093,6 +1120,15 @@ func (s *DeployService) applyDeploymentWithMode(clientset *kubernetes.Clientset,
 		log.S().Infof("Applied Deployment: %s in namespace: %s", deployment.Name, deployment.Namespace)
 	}
 	return result, nil
+}
+
+// updateTaskMessage 只更新任务说明，不动状态。
+// 用于「部署中」这类长期阶段把进度写出来（任务停在 DEPLOYING 时用户能看出还在推进）。
+func (s *DeployService) updateTaskMessage(taskID uint, msg string) {
+	if err := s.db.Model(&model.DeployTask{}).Where("id = ?", taskID).
+		Update("message", msg).Error; err != nil {
+		log.S().Warnf("Task %d: 更新进度说明失败: %v", taskID, err)
+	}
 }
 
 // updateTaskStatus 更新任务状态（状态机的唯一写入口）。

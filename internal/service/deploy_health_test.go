@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
+
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // 超时时间可配：测试/调试时不想等 3 分钟
@@ -35,6 +38,23 @@ func TestFatalWaitingReasonsCoverCommonCases(t *testing.T) {
 	for _, r := range []string{"ContainerCreating", "PodInitializing"} {
 		if _, ok := fatalWaitingReasons[r]; ok {
 			t.Fatalf("%s 不该出现在致命列表里", r)
+		}
+	}
+}
+
+// 没配健康检查就跳过，不能假装检查过
+func TestCheckApplicationHealth_SkipsWhenNotConfigured(t *testing.T) {
+	svc := &DeployService{}
+	dep := newDeployment("default", "demo", 1, 1)
+
+	for _, tc := range []struct{ typ, url string }{
+		{"", ""},
+		{"http", ""},
+		{"tcp", "/health"},
+	} {
+		msg, err := svc.checkApplicationHealth(context.Background(), fake.NewSimpleClientset(dep), "default", dep, tc.typ, tc.url, 8000)
+		if err != nil || msg != "" {
+			t.Fatalf("typ=%q url=%q 应跳过，got msg=%q err=%v", tc.typ, tc.url, msg, err)
 		}
 	}
 }

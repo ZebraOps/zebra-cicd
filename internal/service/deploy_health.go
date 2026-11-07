@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -43,7 +45,7 @@ var fatalWaitingReasons = map[string]string{
 //
 // 之前 apply 成功就返回 SUCCESS —— Deployment 对象建出来了，但 Pod 可能在
 // ImagePullBackOff，页面上却是绿色的「部署成功完成」，等于骗人。
-func (s *DeployService) waitForRollout(ctx context.Context, clientset kubernetes.Interface, ns, name string, timeout time.Duration) (string, error) {
+func (s *DeployService) waitForRollout(ctx context.Context, clientset kubernetes.Interface, ns, name string, timeout time.Duration, progress func(string)) (string, error) {
 	deadline := time.Now().Add(timeout)
 	var last string
 
@@ -76,6 +78,11 @@ func (s *DeployService) waitForRollout(ctx context.Context, clientset kubernetes
 				detail = "容器无法启动"
 			}
 			return "", fmt.Errorf("%s：Pod %s（%s）", detail, podName, reason)
+		}
+
+		if progress != nil {
+			progress(fmt.Sprintf("%s/%s 等待就绪：%s（已等 %ds）", ns, name, last,
+				int(time.Since(deadline.Add(-timeout)).Seconds())))
 		}
 
 		if time.Now().After(deadline) {
@@ -116,4 +123,96 @@ func (s *DeployService) fatalPodState(ctx context.Context, clientset kubernetes.
 		}
 	}
 	return "", "", false
+}
+
+// 健康检查默认等待时长：Pod Ready 之后应用还要几秒才真正对外服务
+const healthCheckTimeout = 30 * time.Second
+
+// checkApplicationHealth Pod 就绪后再探一次应用的 HTTP 健康检查。
+//
+// 为什么需要：K8s 的 readiness 只说明容器活着；应用可能 500、依赖没连上。
+// 走 API Server 的 Pod proxy 发请求，不要求控制面能直连 Pod IP
+// （kind 里 Pod 在 Docker 网络中，CICD 容器根本路由不过去）。
+func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset kubernetes.Interface, ns string, dep *appsv1.Deployment, healthType, healthURL string, fallbackPort int) (string, error) {
+	if healthURL == "" || (healthType != "" && healthType != "http") {
+		return "", nil // 没配就跳过，不假装检查过
+	}
+
+	path := healthURL
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+
+	port := fallbackPort
+	if port <= 0 {
+		port = 80
+	}
+	// 优先用容器声明的端口（Service 端口可能和容器端口不同）
+	if len(dep.Spec.Template.Spec.Containers) > 0 && len(dep.Spec.Template.Spec.Containers[0].Ports) > 0 {
+		port = int(dep.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort)
+	}
+
+	selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+	if err != nil || selector.Empty() {
+		return "", fmt.Errorf("拿不到 Deployment 选择器，无法定位 Pod 做健康检查")
+	}
+
+	deadline := time.Now().Add(healthCheckTimeout)
+	var lastErr string
+
+	for {
+		pods, err := clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+		if err == nil {
+			for _, pod := range pods.Items {
+				if !podReady(pod) {
+					continue
+				}
+				code, err := proxyGet(ctx, clientset, ns, pod.Name, port, path)
+				if err == nil && code >= 200 && code < 300 {
+					return fmt.Sprintf("健康检查通过（GET %s %d）", path, code), nil
+				}
+				if err != nil {
+					lastErr = err.Error()
+				} else {
+					lastErr = fmt.Sprintf("GET %s 返回 %d", path, code)
+				}
+			}
+		}
+
+		if time.Now().After(deadline) {
+			if lastErr == "" {
+				lastErr = "没有可用的 Pod"
+			}
+			return "", fmt.Errorf("健康检查失败（%s 内未通过）：%s", healthCheckTimeout, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("健康检查被取消: %v", ctx.Err())
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// podReady 判断 Pod 的 Ready condition
+func podReady(pod corev1.Pod) bool {
+	if pod.DeletionTimestamp != nil {
+		return false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// proxyGet 通过 API Server 的 Pod proxy 发 HTTP GET，返回状态码
+func proxyGet(ctx context.Context, clientset kubernetes.Interface, ns, pod string, port int, path string) (int, error) {
+	res := clientset.CoreV1().Pods(ns).ProxyGet("http", pod, strconv.Itoa(port), path, nil)
+	raw, err := res.DoRaw(ctx)
+	if err != nil {
+		return 0, err
+	}
+	_ = raw
+	return 200, nil // DoRaw 只有 2xx 才不报错，非 2xx 会带 StatusError
 }
