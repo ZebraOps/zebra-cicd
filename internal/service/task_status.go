@@ -11,6 +11,8 @@ const (
 	TaskStatusDeploying = "DEPLOYING"
 	TaskStatusSuccess   = "SUCCESS"
 	TaskStatusFailed    = "FAILED"
+	// TaskStatusCancelled 用户主动取消。终态，且允许从任何进行中状态进入。
+	TaskStatusCancelled = "CANCELLED"
 )
 
 // taskStatusTransitions 是显式状态迁移表：from -> 允许进入的 to。
@@ -34,12 +36,14 @@ const (
 var taskStatusTransitions = map[string][]string{
 	// PENDING -> FAILED：任务入队失败（Redis 不可用 / asynq 报错）时没有任何后续重试，
 	// 必须能落到终态并留下原因，否则任务永远停在 PENDING，页面上看不出它根本没跑。
-	TaskStatusPending:   {TaskStatusBuilding, TaskStatusFailed},
-	TaskStatusBuilding:  {TaskStatusPushing, TaskStatusFailed},
-	TaskStatusPushing:   {TaskStatusDeploying, TaskStatusFailed, TaskStatusBuilding},
-	TaskStatusDeploying: {TaskStatusSuccess, TaskStatusFailed, TaskStatusBuilding},
+	// 进行中的三个状态都能被取消：卡住的任务得有出路，否则互斥锁会把整个环境锁死。
+	TaskStatusPending:   {TaskStatusBuilding, TaskStatusFailed, TaskStatusCancelled},
+	TaskStatusBuilding:  {TaskStatusPushing, TaskStatusFailed, TaskStatusCancelled},
+	TaskStatusPushing:   {TaskStatusDeploying, TaskStatusFailed, TaskStatusBuilding, TaskStatusCancelled},
+	TaskStatusDeploying: {TaskStatusSuccess, TaskStatusFailed, TaskStatusBuilding, TaskStatusCancelled},
 	TaskStatusFailed:    {TaskStatusBuilding},
 	TaskStatusSuccess:   {},
+	TaskStatusCancelled: {},
 }
 
 // validateTaskStatusTransition 校验 from -> to 是否是合法迁移。

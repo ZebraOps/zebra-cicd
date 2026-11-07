@@ -10,7 +10,7 @@ import (
 func TestRollbackTask_RejectsNonSuccessSource(t *testing.T) {
 	svc := &DeployService{db: newDryRunDB(t)}
 
-	if _, err := svc.RollbackTask(1); err == nil {
+	if _, err := svc.RollbackTask(1, "tester"); err == nil {
 		t.Fatal("期望报错，实际为 nil")
 	}
 }

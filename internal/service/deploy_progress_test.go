@@ -36,7 +36,7 @@ func TestWaitForRollout_ReportsProgress(t *testing.T) {
 	var progressMsgs []string
 	svc := &DeployService{}
 	summary, err := svc.waitForRollout(context.Background(), client, "default", "demo", 30*time.Second,
-		func(msg string) { progressMsgs = append(progressMsgs, msg) })
+		func(msg string) { progressMsgs = append(progressMsgs, msg) }, nil)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}

@@ -46,11 +46,14 @@ var fatalWaitingReasons = map[string]string{
 //
 // 之前 apply 成功就返回 SUCCESS —— Deployment 对象建出来了，但 Pod 可能在
 // ImagePullBackOff，页面上却是绿色的「部署成功完成」，等于骗人。
-func (s *DeployService) waitForRollout(ctx context.Context, clientset kubernetes.Interface, ns, name string, timeout time.Duration, progress func(string)) (string, error) {
+func (s *DeployService) waitForRollout(ctx context.Context, clientset kubernetes.Interface, ns, name string, timeout time.Duration, progress func(string), cancelCheck func() bool) (string, error) {
 	deadline := time.Now().Add(timeout)
 	var last string
 
 	for {
+		if cancelCheck != nil && cancelCheck() {
+			return "", errCancelled
+		}
 		dep, err := clientset.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			return "", fmt.Errorf("读取 Deployment %s/%s 失败: %v", ns, name, err)

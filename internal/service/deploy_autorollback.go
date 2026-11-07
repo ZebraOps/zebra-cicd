@@ -41,7 +41,7 @@ func (s *DeployService) maybeAutoRollback(task *model.DeployTask, failMsg string
 		return
 	}
 
-	rb, err := s.RollbackTask(prev.ID)
+	rb, err := s.RollbackTask(prev.ID, "system(auto-rollback)")
 	if err != nil {
 		s.updateTaskMessage(task.ID, fmt.Sprintf("%s（自动回滚失败：%v）", failMsg, err))
 		return

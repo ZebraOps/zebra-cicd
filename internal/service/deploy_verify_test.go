@@ -144,7 +144,7 @@ func TestWaitForJenkinsBuild_Canceled(t *testing.T) {
 	cancel()
 
 	start := time.Now()
-	got := svc.waitForJenkinsBuild(ctx, "app-job", 1)
+	got := svc.waitForJenkinsBuild(ctx, 1, "app-job", 1)
 	if got {
 		t.Fatal("ctx 取消时应返回 false")
 	}

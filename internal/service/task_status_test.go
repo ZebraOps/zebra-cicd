@@ -83,6 +83,7 @@ func TestTaskStatusTransitions_TableSanity(t *testing.T) {
 		TaskStatusDeploying: true,
 		TaskStatusSuccess:   true,
 		TaskStatusFailed:    true,
+		TaskStatusCancelled: true,
 	}
 
 	if len(taskStatusTransitions) != len(known) {

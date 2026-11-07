@@ -79,6 +79,9 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		req.K8sNamespace = "default"
 	}
 
+	// 发起人由服务端按登录身份写入，客户端传什么都不认
+	req.Operator = currentUserName(c)
+
 	if err := svc.CreateTask(&req); err != nil {
 		// 同应用同环境已有进行中任务 → 409，前端按"稍后再试"提示
 		var inflight *service.TaskInFlightError
@@ -308,7 +311,7 @@ func rollbackDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		sourceID = prev.ID
 	}
 
-	task, err := svc.RollbackTask(sourceID)
+	task, err := svc.RollbackTask(sourceID, currentUserName(c))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
@@ -338,6 +341,47 @@ func previewDeployHandler(c *gin.Context, svc *service.DeployService) {
 	types.Success(c, res)
 }
 
+// CancelDeployTaskHandler 取消进行中的任务
+// @Summary 取消发布任务
+// @Tags deploys
+// @Produce json
+// @Param id path int true "任务ID"
+// @Success 200 {object} types.Response
+// @Router /api/deploys/{id}/cancel [post]
+func cancelDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	if err := svc.CancelTask(uint(id), currentUserName(c)); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"task_id": id, "status": service.TaskStatusCancelled})
+}
+
+// ListVersionsHandler 同应用同环境的历史成功版本（回滚到任意版本用）
+// @Summary 版本历史
+// @Tags deploys
+// @Produce json
+// @Param id path int true "任务ID"
+// @Success 200 {object} types.Response{data=[]service.VersionItem}
+// @Router /api/deploys/{id}/versions [get]
+func listVersionsHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	items, err := svc.ListVersions(uint(id), 20)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, items)
+}
+
 // RegisterDeployRoutes 注册部署相关路由
 func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 	g := r.Group("/api/deploys")
@@ -359,6 +403,15 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		// 任务详情页的时间线
 		g.GET("/:id/events", func(c *gin.Context) {
 			getDeployTaskEventsHandler(c, svc)
+		})
+
+		// 取消进行中的任务
+		g.POST("/:id/cancel", func(c *gin.Context) {
+			cancelDeployTaskHandler(c, svc)
+		})
+		// 历史版本（回滚到任意版本）
+		g.GET("/:id/versions", func(c *gin.Context) {
+			listVersionsHandler(c, svc)
 		})
 
 		// 查看上一个成功版本 / 一键回滚

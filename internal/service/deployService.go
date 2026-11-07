@@ -383,6 +383,12 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 		return nil
 	}
 
+	// 每个阶段开头都看一眼有没有被取消：worker 是长任务，用户按下取消后要尽快停
+	if s.cancelled(taskID) {
+		log.S().Infof("Task %d: 已被取消，停止执行", taskID)
+		return errCancelled
+	}
+
 	if task.SkipBuild {
 		// 回滚：镜像已经在 Harbor 里，直接从「推送验证」继续，不碰 Jenkins
 		s.updateTaskStatus(taskID, TaskStatusBuilding,
@@ -408,13 +414,19 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 		}
 
 		// 3. 等待构建完成
-		if !s.waitForJenkinsBuild(ctx, buildResult.JobName, buildResult.BuildNumber) {
+		if !s.waitForJenkinsBuild(ctx, taskID, buildResult.JobName, buildResult.BuildNumber) {
+			if s.cancelled(taskID) {
+				return errCancelled // 状态已是 CANCELLED，不要再改成 FAILED
+			}
 			s.updateTaskStatus(taskID, TaskStatusFailed, "Jenkins构建失败或超时")
 			return fmt.Errorf("jenkins build failed or timed out: job=%s build=%d", buildResult.JobName, buildResult.BuildNumber)
 		}
 	}
 
 	// 4. 开始推送阶段
+	if s.cancelled(taskID) {
+		return errCancelled
+	}
 	s.updateTaskStatus(taskID, TaskStatusPushing, "开始推送镜像到Harbor")
 	log.S().Infof("pushing image: project=%s name=%s tag=%s", task.HarborProject, task.ImageName, task.ImageTag)
 
@@ -436,6 +448,9 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 	}
 
 	// 6. 开始部署阶段
+	if s.cancelled(taskID) {
+		return errCancelled
+	}
 	s.updateTaskStatus(taskID, TaskStatusDeploying, "开始部署到K8s集群")
 
 	// 7. 部署到K8s
@@ -501,7 +516,9 @@ func (s *DeployService) triggerJenkinsBuild(task *model.DeployTask) (*core.Jenki
 }
 
 // waitForJenkinsBuild 等待Jenkins构建完成
-func (s *DeployService) waitForJenkinsBuild(ctx context.Context, jobName string, buildNumber int) bool {
+// waitForJenkinsBuild 轮询 Jenkins 构建结果。
+// taskID 用于检查用户是否取消了任务——构建可能要跑几分钟，取消必须能及时生效。
+func (s *DeployService) waitForJenkinsBuild(ctx context.Context, taskID uint, jobName string, buildNumber int) bool {
 	timeout := time.After(10 * time.Minute)
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -513,6 +530,9 @@ func (s *DeployService) waitForJenkinsBuild(ctx context.Context, jobName string,
 		case <-timeout:
 			return false
 		case <-ticker.C:
+			if s.cancelled(taskID) {
+				return false
+			}
 			status, err := s.jenkins.GetBuildStatus(jobName, buildNumber)
 			if err != nil {
 				log.S().Infof("Error getting build status: %v", err)
@@ -615,7 +635,7 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 
 	summaries := make([]string, 0, len(targets))
 	for _, t := range targets {
-		summary, err := s.waitForRollout(ctx, clientset, t.Namespace, t.Name, rolloutTimeout(), progress)
+		summary, err := s.waitForRollout(ctx, clientset, t.Namespace, t.Name, rolloutTimeout(), progress, func() bool { return s.cancelled(task.ID) })
 		if err != nil {
 			return err
 		}

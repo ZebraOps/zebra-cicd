@@ -28,6 +28,10 @@ type DeployTask struct {
 	// 用户只能看到「失败」两个字，不知道该去查 Jenkins、Harbor 还是 K8s。
 	Message string `gorm:"type:text;comment:最近一次状态说明（失败原因）" json:"message"`
 
+	// Operator 发起人（网关注入的 X-User-Name）。回滚任务记 "system(auto-rollback)"。
+	// 出事时第一个要问的就是"谁发的"，之前这个信息只能靠 Jenkins 日志倒推。
+	Operator string `gorm:"size:100;comment:发起人" json:"operator"`
+
 	// Changes 记录这次部署实际改动了哪些 K8s 资源（JSON 数组）。
 	// 用户问「这次发了什么」时，光看状态 SUCCESS 没有意义。
 	Changes string `gorm:"type:text;comment:部署改动的资源(JSON)" json:"changes"`

@@ -114,7 +114,7 @@ func (s *DeployService) PreviousSuccessFor(taskID uint) (*model.DeployTask, erro
 // 为什么不是直接 kubectl rollout undo：我们的镜像是「发布时推上去的那个 tag」，
 // rollout undo 依赖 Deployment revision 历史，而这份模板是声明式 apply，
 // revision 不一定留得住。用镜像回滚更确定，也留有任务记录可追溯。
-func (s *DeployService) RollbackTask(sourceID uint) (*model.DeployTask, error) {
+func (s *DeployService) RollbackTask(sourceID uint, operator string) (*model.DeployTask, error) {
 	var src model.DeployTask
 	if err := s.db.First(&src, sourceID).Error; err != nil {
 		return nil, fmt.Errorf("源任务不存在: %w", err)
@@ -139,6 +139,7 @@ func (s *DeployService) RollbackTask(sourceID uint) (*model.DeployTask, error) {
 		DeploymentName: src.DeploymentName,
 		SkipBuild:      true,
 		RollbackFrom:   src.ID,
+		Operator:       operator,
 	}
 	if err := s.CreateTask(t); err != nil {
 		return nil, err
