@@ -58,11 +58,20 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 
 	res := &SyncReposResult{Fetched: len(projects)}
 	for _, p := range projects {
+		// GitLab 里「计划删除」的项目会被改名成 xxx-deletion_scheduled-<时间戳>，
+		// 它们还不是真删掉，但对我们是噪声：同步进来只会让项目列表多两条僵尸
+		if isPendingDeletion(p) {
+			res.Skipped++
+			res.Details = append(res.Details, fmt.Sprintf("%s: 计划删除中，跳过", p.PathWithNamespace))
+			continue
+		}
 		if p.Archived {
 			res.Skipped++
 			res.Details = append(res.Details, fmt.Sprintf("%s: 已归档，跳过", p.PathWithNamespace))
 			continue
 		}
+
+		language := fetchProjectLanguage(*g, p.ID)
 
 		var existing model.Repo
 		findErr := s.db.Where("git_server_id = ? AND external_id = ?", g.ID, p.ID).First(&existing).Error
@@ -92,7 +101,7 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 				RepoSSHURL:     p.SSHURLToRepo,
 				RepoDesc:       p.Description,
 				RepoNumber:     fmt.Sprint(p.ID),
-				RepoLanguage:   "",
+				RepoLanguage:   language,
 				GitServerID:    g.ID,
 				ExternalID:     p.ID,
 				DefaultBranch:  defaultIfEmpty(p.DefaultBranch, g.DefaultBranch),
@@ -114,6 +123,10 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 		existing.GitServerID = g.ID
 		existing.ExternalID = p.ID
 		existing.DefaultBranch = defaultIfEmpty(p.DefaultBranch, g.DefaultBranch)
+		// 语言只在拿到时覆盖：拿不到（空）就保留本地已有值，别把手工填的清掉
+		if language != "" {
+			existing.RepoLanguage = language
+		}
 		if err := s.db.Save(&existing).Error; err != nil {
 			res.Skipped++
 			res.Details = append(res.Details, fmt.Sprintf("%s: 更新失败（%v）", p.PathWithNamespace, err))
@@ -209,4 +222,61 @@ func lastPathSegment(u string) string {
 		return u
 	}
 	return parts[len(parts)-1]
+}
+
+// isPendingDeletion GitLab 给"已计划删除"的项目改名，包含 deletion_scheduled 标记
+func isPendingDeletion(p gitlabProject) bool {
+	v := strings.ToLower(p.Path + " " + p.PathWithNamespace)
+	return strings.Contains(v, "deletion_scheduled") || strings.Contains(v, "deletion-scheduled")
+}
+
+// fetchProjectLanguage 取项目的主语言（GitLab 的项目列表不带这个字段）。
+// 拿不到就返回空串，调用方保留原值——语言不是关键信息，不该因为它失败整次同步。
+func fetchProjectLanguage(g model.GitServer, projectID int) string {
+	base := strings.TrimRight(g.APIURL, "/")
+	if !strings.Contains(base, "/api/") {
+		base += "/api/v4"
+	}
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/projects/%d/languages", base, projectID), nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("PRIVATE-TOKEN", strings.TrimSpace(g.Token))
+
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var langs map[string]float64
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&langs); err != nil {
+		return ""
+	}
+	best, bestPct := "", 0.0
+	for name, pct := range langs {
+		if pct > bestPct {
+			best, bestPct = name, pct
+		}
+	}
+	return normalizeLanguage(best)
+}
+
+// normalizeLanguage GitLab 的语言识别有些是文件后缀（tsx / jsx / sh），
+// 项目列表里按"语言"理解会别扭，归一到常见叫法。
+func normalizeLanguage(lang string) string {
+	switch strings.ToLower(lang) {
+	case "tsx", "ts", "typescript":
+		return "typescript"
+	case "jsx", "js", "javascript":
+		return "javascript"
+	case "sh", "shell", "bash":
+		return "shell"
+	case "dockerfile":
+		return "dockerfile"
+	}
+	return strings.ToLower(lang)
 }
