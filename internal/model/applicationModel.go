@@ -56,6 +56,10 @@ type Application struct {
 
 // ApplicationDeploymentHistory 部署配置的变更历史。
 //
+// 故意不建外键、也不在 ApplicationDeployment 上挂关联：变更历史的用途是
+// 「配置被删了以后还能查到是谁删的」，加了 FK 反而删不掉（实测并删一次就撞
+// fk_application_deployments_histories）。查询走 service 里的显式 where。
+//
 // 模板早就有历史表，部署配置一直没有——于是「谁把生产的模板/集群换了」查不到。
 // snapshot 存改动后的完整配置，排查时不用再翻 git。
 type ApplicationDeploymentHistory struct {
@@ -114,6 +118,4 @@ type ApplicationDeployment struct {
 	Environment        *Environment        `gorm:"foreignKey:EnvironmentID" json:"environment,omitempty"`
 	BuildTemplate      *BuildTemplate      `gorm:"foreignKey:BuildTemplateID" json:"build_template,omitempty"`
 	DeploymentTemplate *DeploymentTemplate `gorm:"foreignKey:DeploymentTemplateID" json:"deployment_template,omitempty"`
-
-	Histories []ApplicationDeploymentHistory `gorm:"foreignKey:ApplicationDeploymentID" json:"histories,omitempty"`
 }

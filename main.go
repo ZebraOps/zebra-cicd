@@ -155,6 +155,13 @@ func main() {
 	// 同一个「应用 × 环境」同时只允许一条进行中的任务。
 	// 应用层有预检查，但两个请求同时进来会都通过预检查，这里用部分唯一索引兜底。
 	// status 一变（成功/失败）就退出索引范围，所以不会影响历史记录。
+	// 部署配置历史表曾被建成带外键（删配置就报 23503），这里把旧库上的约束摘掉。
+	// 新库不会再建这条约束（模型里已去掉关联）。
+	if err := db.Exec(`ALTER TABLE application_deployment_histories
+		DROP CONSTRAINT IF EXISTS fk_application_deployments_histories`).Error; err != nil {
+		log.S().Warnf("移除部署配置历史外键失败（若存在会挡住删除配置）: %v", err)
+	}
+
 	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_task_per_env
 		ON deploy_tasks (project_id, env_id)
 		WHERE status IN ('PENDING','BUILDING','PUSHING','DEPLOYING')`).Error; err != nil {
@@ -181,6 +188,8 @@ func main() {
 			if _, err := deploySvc.ReclaimStaleTasks(40 * time.Minute); err != nil {
 				log.S().Errorf("僵死任务回收失败: %v", err)
 			}
+			// 批量发布：上一条跑完时进程若挂过，没人放行下一条，这里补放
+			deploySvc.ResumeBatches()
 		}
 	}()
 	repoRepo := handler.NewRepoRepository(db)

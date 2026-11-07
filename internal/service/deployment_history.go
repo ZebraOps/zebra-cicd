@@ -78,6 +78,21 @@ func deploymentChangeSummary(before, after *model.ApplicationDeployment) string 
 	return strings.Join(changed, "；")
 }
 
+// describeDeployment 一句话描述这份配置的关键参数（用于"创建/删除"这类整条动作）
+func describeDeployment(d *model.ApplicationDeployment) string {
+	parts := []string{fmt.Sprintf("环境=%d", d.EnvironmentID)}
+	if d.DeploymentTemplateID != nil {
+		parts = append(parts, fmt.Sprintf("部署模板=%d", *d.DeploymentTemplateID))
+	}
+	if d.K8sClusterID != nil {
+		parts = append(parts, fmt.Sprintf("集群=%d", *d.K8sClusterID))
+	}
+	if d.K8sNamespace != "" {
+		parts = append(parts, "命名空间="+d.K8sNamespace)
+	}
+	return strings.Join(parts, "，")
+}
+
 // recordDeploymentHistory 写一条变更历史。失败只记日志，不影响主流程——
 // 审计缺一条比"保存配置失败"危害小得多。
 func (s *ApplicationService) recordDeploymentHistory(db *gorm.DB, dep *model.ApplicationDeployment, action, operator string, before *model.ApplicationDeployment) {
@@ -89,13 +104,19 @@ func (s *ApplicationService) recordDeploymentHistory(db *gorm.DB, dep *model.App
 	}
 	snapshot, _ := json.Marshal(dep.ApplicationDeploymentRequest)
 
+	summary := deploymentChangeSummary(before, dep)
+	if action == "delete" {
+		// 删除时传进来的是「删除前的样子」，直接套 diff 会输出"创建配置：…"，读着莫名其妙
+		summary = "删除配置：" + describeDeployment(dep)
+	}
+
 	hist := &model.ApplicationDeploymentHistory{
 		ApplicationDeploymentID: dep.ID,
 		ApplicationID:           dep.ApplicationID,
 		EnvironmentID:           dep.EnvironmentID,
 		Action:                  action,
 		Operator:                operator,
-		Summary:                 deploymentChangeSummary(before, dep),
+		Summary:                 summary,
 		Snapshot:                string(snapshot),
 	}
 	if err := db.Create(hist).Error; err != nil {

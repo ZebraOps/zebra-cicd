@@ -106,6 +106,67 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /api/deploys/{id} [get]
+// createBatchHandler 批量发布：多个应用发到同一个环境，串行执行
+func createBatchHandler(c *gin.Context, svc *service.DeployService) {
+	var req service.BatchRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.Operator = currentUserName(c)
+
+	batchID, taskIDs, err := svc.CreateBatch(req)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"batch_id": batchID, "task_ids": taskIDs, "count": len(taskIDs)})
+}
+
+// getBatchHandler 批次详情：按序号返回全部任务及其状态
+func getBatchHandler(c *gin.Context, svc *service.DeployService) {
+	tasks, err := svc.ListBatch(c.Param("batchID"))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(tasks) == 0 {
+		types.Error(c, http.StatusNotFound, "批次不存在")
+		return
+	}
+	success, failed, running, waiting := 0, 0, 0, 0
+	for _, t := range tasks {
+		switch t.Status {
+		case service.TaskStatusSuccess:
+			success++
+		case service.TaskStatusFailed, service.TaskStatusCancelled:
+			failed++
+		case service.TaskStatusPending:
+			waiting++
+		default:
+			running++
+		}
+	}
+	types.Success(c, gin.H{
+		"batch_id": c.Param("batchID"),
+		"tasks":    tasks,
+		"summary": gin.H{
+			"total": len(tasks), "success": success, "failed": failed,
+			"running": running, "waiting": waiting,
+		},
+	})
+}
+
+// cancelBatchHandler 取消整个批次
+func cancelBatchHandler(c *gin.Context, svc *service.DeployService) {
+	n, err := svc.CancelBatch(c.Param("batchID"), currentUserName(c))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"cancelled": n})
+}
+
 func getDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
@@ -389,6 +450,17 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		// create deploy task
 		g.POST("", func(c *gin.Context) {
 			createDeployTaskHandler(c, svc)
+		})
+
+		// 批量发布（必须在 /:id 之前注册，否则 batch 会被当成任务 id）
+		g.POST("/batch", func(c *gin.Context) {
+			createBatchHandler(c, svc)
+		})
+		g.GET("/batch/:batchID", func(c *gin.Context) {
+			getBatchHandler(c, svc)
+		})
+		g.POST("/batch/:batchID/cancel", func(c *gin.Context) {
+			cancelBatchHandler(c, svc)
 		})
 
 		g.GET("/:id", func(c *gin.Context) {

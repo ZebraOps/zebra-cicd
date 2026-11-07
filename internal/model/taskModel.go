@@ -42,6 +42,13 @@ type DeployTask struct {
 	// SkipBuild 为 true 时不触发 Jenkins：回滚复用已构建好的镜像。
 	SkipBuild bool `gorm:"comment:跳过构建(回滚)" json:"skip_build"`
 
+	// BatchID / BatchSeq：批量发布。同一次批量发布的多条任务共用一个 batch_id，
+	// 按 batch_seq 串行执行——一个成功才发下一个，避免同时把集群打满、
+	// 也避免失败后不知道该停在哪。
+	BatchID        string `gorm:"size:36;index;comment:批量发布批次ID" json:"batch_id"`
+	BatchSeq       int    `gorm:"comment:批次内序号(从1开始)" json:"batch_seq"`
+	BatchOnFailure string `gorm:"size:20;comment:批次失败策略(stop/continue)" json:"batch_on_failure"`
+
 	// JenkinsBuildNumber 记录本次发布会话对应的 Jenkins 构建号。
 	// 没有它就没法去 Jenkins 取 console 日志，页面上的「构建日志」也打不开。
 	JenkinsBuildNumber int `gorm:"comment:Jenkins构建号" json:"jenkins_build_number"`

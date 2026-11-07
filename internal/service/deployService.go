@@ -137,6 +137,14 @@ func (s *DeployService) CreateTask(t *model.DeployTask) error {
 }
 
 func (s *DeployService) createTaskUnlocked(t *model.DeployTask) error {
+	if err := s.createTaskRecord(t); err != nil {
+		return err
+	}
+	return s.enqueueOrFail(t.ID)
+}
+
+// createTaskRecord 只落库、不入队。批量发布要一次建 N 条任务但只让第一条开始跑。
+func (s *DeployService) createTaskRecord(t *model.DeployTask) error {
 	t.Status = TaskStatusPending
 	resolveImageTag(t)
 	// 建单即给一句说明，列表里不会出现「状态 PENDING、原因空白」的行
@@ -165,8 +173,7 @@ func (s *DeployService) createTaskUnlocked(t *model.DeployTask) error {
 	).Error; err != nil {
 		log.S().Errorf("Task %d: 写入创建事件失败: %v", t.ID, err)
 	}
-
-	return s.enqueueOrFail(t.ID)
+	return nil
 }
 
 // enqueueOrFail 入队；失败时把任务落到 FAILED 并写清原因。
@@ -1296,6 +1303,12 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 	}
 
 	log.S().Infof("Task %d: %s -> %s - %s", taskID, from, status, message)
+
+	// 批量发布：一条任务到终态后，决定「发下一个」还是「把后面的全部取消」。
+	// 放 goroutine 里跑：推进失败不能影响状态迁移本身，也不能让 worker 卡在这里。
+	if status == TaskStatusSuccess || status == TaskStatusFailed || status == TaskStatusCancelled {
+		go s.advanceBatchTask(taskID)
+	}
 
 	// 同一事务里补一条时间线事件。事件写失败不影响主流程（状态已经推进了），
 	// 但要留日志——否则详情页会缺一段，而没人知道为什么。
