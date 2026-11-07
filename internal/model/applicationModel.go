@@ -46,6 +46,22 @@ type Application struct {
 	Deployments []ApplicationDeployment `gorm:"foreignKey:ApplicationID" json:"deployments,omitempty"`
 }
 
+// ApplicationDeploymentHistory 部署配置的变更历史。
+//
+// 模板早就有历史表，部署配置一直没有——于是「谁把生产的模板/集群换了」查不到。
+// snapshot 存改动后的完整配置，排查时不用再翻 git。
+type ApplicationDeploymentHistory struct {
+	ID                      uint              `gorm:"primaryKey" json:"id"`
+	ApplicationDeploymentID uint              `gorm:"index;comment:部署配置ID" json:"application_deployment_id"`
+	ApplicationID           uint              `gorm:"index;comment:应用ID" json:"application_id"`
+	EnvironmentID           uint              `gorm:"index;comment:环境ID" json:"environment_id"`
+	Action                  string            `gorm:"size:20;comment:动作(create/update/copy/delete)" json:"action"`
+	Operator                string            `gorm:"size:100;comment:操作人" json:"operator"`
+	Summary                 string            `gorm:"type:text;comment:改了哪些字段（人能看懂的摘要）" json:"summary"`
+	Snapshot                string            `gorm:"type:text;comment:改动后的配置快照(JSON)" json:"snapshot"`
+	CreatedAt               timeutil.JSONTime `gorm:"comment:创建时间" json:"created_at"`
+}
+
 type ApplicationDeploymentRequest struct {
 	ApplicationID        uint   `gorm:"not null;comment:应用服务ID" json:"application_id"`
 	EnvironmentID        uint   `gorm:"not null;comment:环境ID" json:"environment_id"`
@@ -90,4 +106,6 @@ type ApplicationDeployment struct {
 	Environment        *Environment        `gorm:"foreignKey:EnvironmentID" json:"environment,omitempty"`
 	BuildTemplate      *BuildTemplate      `gorm:"foreignKey:BuildTemplateID" json:"build_template,omitempty"`
 	DeploymentTemplate *DeploymentTemplate `gorm:"foreignKey:DeploymentTemplateID" json:"deployment_template,omitempty"`
+
+	Histories []ApplicationDeploymentHistory `gorm:"foreignKey:ApplicationDeploymentID" json:"histories,omitempty"`
 }

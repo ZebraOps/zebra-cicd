@@ -145,6 +145,7 @@ func main() {
 		&model.ImageRepository{},
 		&model.Application{}, // 添加新的模型
 		&model.ApplicationDeployment{},
+		&model.ApplicationDeploymentHistory{},
 		&model.Language{},
 		&model.DeployTaskEvent{}, // 状态迁移时间线
 	); err != nil {

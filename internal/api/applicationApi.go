@@ -192,7 +192,7 @@ func CreateApplicationDeploymentHandler(c *gin.Context, svc *service.Application
 		return
 	}
 
-	deployment, err := svc.CreateApplicationDeployment(&req)
+	deployment, err := svc.CreateApplicationDeployment(&req, currentUserName(c))
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -288,13 +288,28 @@ func UpdateApplicationDeploymentHandler(c *gin.Context, svc *service.Application
 		return
 	}
 
-	deployment, err := svc.UpdateApplicationDeployment(uint(id), &req)
+	deployment, err := svc.UpdateApplicationDeployment(uint(id), &req, currentUserName(c))
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	types.Success(c, deployment)
+}
+
+// ListDeploymentHistoryHandler 部署配置的变更历史（谁在什么时候把模板/集群改成了什么）
+func ListDeploymentHistoryHandler(c *gin.Context, svc *service.ApplicationService) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		types.Error(c, 400, "无效的配置ID")
+		return
+	}
+	items, err := svc.ListDeploymentHistory(uint(id), 50)
+	if err != nil {
+		types.Error(c, 500, err.Error())
+		return
+	}
+	types.Success(c, items)
 }
 
 // CopyApplicationDeploymentHandler 把一条部署配置复制到其它环境
@@ -321,7 +336,7 @@ func CopyApplicationDeploymentHandler(c *gin.Context, svc *service.ApplicationSe
 		return
 	}
 
-	created, skipped, err := svc.CopyApplicationDeployment(uint(id), req.TargetEnvironmentIDs)
+	created, skipped, err := svc.CopyApplicationDeployment(uint(id), req.TargetEnvironmentIDs, currentUserName(c))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
@@ -348,7 +363,7 @@ func DeleteApplicationDeploymentHandler(c *gin.Context, svc *service.Application
 		return
 	}
 
-	if err := svc.DeleteApplicationDeployment(uint(id)); err != nil {
+	if err := svc.DeleteApplicationDeployment(uint(id), currentUserName(c)); err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -433,6 +448,9 @@ func RegisterApplicationRoutes(r *gin.Engine, svc *service.ApplicationService) {
 		})
 		deployGroup.DELETE("/:id", func(c *gin.Context) {
 			DeleteApplicationDeploymentHandler(c, svc)
+		})
+		deployGroup.GET("/:id/history", func(c *gin.Context) {
+			ListDeploymentHistoryHandler(c, svc)
 		})
 	}
 }

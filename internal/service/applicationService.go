@@ -128,7 +128,7 @@ func (s *ApplicationService) DeleteApplication(id uint) error {
 }
 
 // CreateApplicationDeployment 创建应用部署配置
-func (s *ApplicationService) CreateApplicationDeployment(req *model.ApplicationDeploymentRequest) (*model.ApplicationDeployment, error) {
+func (s *ApplicationService) CreateApplicationDeployment(req *model.ApplicationDeploymentRequest, operator string) (*model.ApplicationDeployment, error) {
 	// 验证应用服务是否存在
 	var app model.Application
 	if err := s.db.First(&app, req.ApplicationID).Error; err != nil {
@@ -173,6 +173,7 @@ func (s *ApplicationService) CreateApplicationDeployment(req *model.ApplicationD
 	if err := s.deployRepo.Create(deployment); err != nil {
 		return nil, err
 	}
+	s.recordDeploymentHistory(nil, deployment, "create", operator, nil)
 
 	// 获取完整的部署配置信息
 	fullDeployment, err := s.deployRepo.GetByID(deployment.ID)
@@ -216,7 +217,7 @@ func (s *ApplicationService) ListDeploymentsByEnvironmentID(envID uint) ([]model
 //
 // 已存在的环境不会覆盖，直接跳过并在返回值里告诉调用方跳了哪些——
 // 静默覆盖别人的生产配置比少复制几条危险得多。
-func (s *ApplicationService) CopyApplicationDeployment(id uint, targetEnvIDs []uint) (created int, skipped []uint, err error) {
+func (s *ApplicationService) CopyApplicationDeployment(id uint, targetEnvIDs []uint, operator string) (created int, skipped []uint, err error) {
 	src, err := s.deployRepo.GetByID(id)
 	if err != nil {
 		return 0, nil, fmt.Errorf("部署配置不存在: %v", err)
@@ -265,11 +266,15 @@ func (s *ApplicationService) CopyApplicationDeployment(id uint, targetEnvIDs []u
 				DeploymentTemplateID: src.DeploymentTemplateID,
 				K8sClusterID:         src.K8sClusterID,
 				K8sNamespace:         src.K8sNamespace,
+				// 两个策略开关也要一起复制：漏了就等于"复制过去的配置行为和源不一样"
+				HealthCheckAllPods:    src.HealthCheckAllPods,
+				AutoRollbackOnFailure: src.AutoRollbackOnFailure,
 			},
 		}
 		if e := s.deployRepo.Create(copyCfg); e != nil {
 			return created, skipped, fmt.Errorf("复制到环境 %d 失败: %v", envID, e)
 		}
+		s.recordDeploymentHistory(nil, copyCfg, "copy", operator, nil)
 		created++
 	}
 
@@ -277,7 +282,7 @@ func (s *ApplicationService) CopyApplicationDeployment(id uint, targetEnvIDs []u
 }
 
 // UpdateApplicationDeployment 更新应用部署配置
-func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.ApplicationDeploymentRequest) (*model.ApplicationDeployment, error) {
+func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.ApplicationDeploymentRequest, operator string) (*model.ApplicationDeployment, error) {
 	// 获取现有部署配置
 	existingDeployment, err := s.deployRepo.GetByID(id)
 	if err != nil {
@@ -331,6 +336,9 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 		return nil, fmt.Errorf("该环境和集群的组合已存在")
 	}
 
+	// 留一份改动前的快照：下面会原地改 existingDeployment，不先拷就 diff 不出来
+	beforeSnapshot := *existingDeployment
+
 	// 更新字段
 	if req.EnvironmentID != 0 {
 		existingDeployment.EnvironmentID = req.EnvironmentID
@@ -354,6 +362,8 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 		return nil, err
 	}
 
+	s.recordDeploymentHistory(nil, existingDeployment, "update", operator, &beforeSnapshot)
+
 	// 获取完整的部署配置信息
 	fullDeployment, err := s.deployRepo.GetByID(existingDeployment.ID)
 	if err != nil {
@@ -374,9 +384,17 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 	return response, nil
 }
 
-// DeleteApplicationDeployment 删除应用部署配置
-func (s *ApplicationService) DeleteApplicationDeployment(id uint) error {
-	return s.deployRepo.Delete(id)
+// DeleteApplicationDeployment 删除应用部署配置（删除也留痕：谁删的、删的是哪份配置）
+func (s *ApplicationService) DeleteApplicationDeployment(id uint, operator string) error {
+	before, err := s.deployRepo.GetByID(id)
+	if err != nil {
+		return fmt.Errorf("部署配置不存在: %v", err)
+	}
+	if err := s.deployRepo.Delete(id); err != nil {
+		return err
+	}
+	s.recordDeploymentHistory(nil, before, "delete", operator, nil)
+	return nil
 }
 
 // rewriteEnvPrefix 把描述里的源环境名换目标环境名；没有前缀就补一句「复制自 X」。
