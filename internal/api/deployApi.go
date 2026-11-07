@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -79,6 +80,12 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	}
 
 	if err := svc.CreateTask(&req); err != nil {
+		// 同应用同环境已有进行中任务 → 409，前端按"稍后再试"提示
+		var inflight *service.TaskInFlightError
+		if errors.As(err, &inflight) {
+			types.Error(c, http.StatusConflict, err.Error())
+			return
+		}
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -309,6 +316,28 @@ func rollbackDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	types.Success(c, task)
 }
 
+// PreviewDeployHandler 发布前预览：渲染模板 + 对 Deployment 做服务端 dry-run
+// @Summary 发布前预览（dry-run）
+// @Tags deploys
+// @Accept json
+// @Produce json
+// @Param body body service.PreviewRequest true "预览参数"
+// @Success 200 {object} types.Response{data=service.PreviewResult}
+// @Router /api/deploys/preview [post]
+func previewDeployHandler(c *gin.Context, svc *service.DeployService) {
+	var req service.PreviewRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := svc.PreviewDeployment(req)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, res)
+}
+
 // RegisterDeployRoutes 注册部署相关路由
 func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 	g := r.Group("/api/deploys")
@@ -338,6 +367,11 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		})
 		g.POST("/:id/rollback", func(c *gin.Context) {
 			rollbackDeployTaskHandler(c, svc)
+		})
+
+		// 发布前预览（不给集群写任何东西）
+		g.POST("/preview", func(c *gin.Context) {
+			previewDeployHandler(c, svc)
 		})
 
 		// 发布前参数解析（应用 + 环境 → Jenkins/模板/镜像）

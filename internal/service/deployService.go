@@ -98,7 +98,44 @@ func resolveImageTag(t *model.DeployTask) {
 	}
 }
 
+// 进行中的任务状态：这些状态下同一个「应用 × 环境」不允许再建新任务，
+// 否则两次发布会同时改一个 Deployment，谁最后 apply 谁赢，另一条还显示成功。
+var activeTaskStatuses = []string{TaskStatusPending, TaskStatusBuilding, TaskStatusPushing, TaskStatusDeploying}
+
+// TaskInFlightError 表示同应用同环境已有进行中的任务。
+type TaskInFlightError struct {
+	TaskID uint
+	Status string
+}
+
+func (e *TaskInFlightError) Error() string {
+	return fmt.Sprintf("该应用在这个环境下已有进行中的任务 #%d（%s），等它结束后再发",
+		e.TaskID, e.Status)
+}
+
+// activeTaskFor 查同应用同环境下正在执行的任务
+func (s *DeployService) activeTaskFor(appID, envID uint) *model.DeployTask {
+	if appID == 0 || envID == 0 {
+		return nil
+	}
+	var t model.DeployTask
+	err := s.db.Where("project_id = ? AND env_id = ? AND status IN ?", appID, envID, activeTaskStatuses).
+		Order("id DESC").First(&t).Error
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
 func (s *DeployService) CreateTask(t *model.DeployTask) error {
+	// 互斥：并发发布会互相覆盖，这是最难排查的一类"莫名回退"。
+	if active := s.activeTaskFor(t.ProjectID, t.EnvID); active != nil {
+		return &TaskInFlightError{TaskID: active.ID, Status: active.Status}
+	}
+	return s.createTaskUnlocked(t)
+}
+
+func (s *DeployService) createTaskUnlocked(t *model.DeployTask) error {
 	t.Status = TaskStatusPending
 	resolveImageTag(t)
 	// 建单即给一句说明，列表里不会出现「状态 PENDING、原因空白」的行
@@ -113,6 +150,10 @@ func (s *DeployService) CreateTask(t *model.DeployTask) error {
 	}
 
 	if err := s.db.Create(t).Error; err != nil {
+		// 预检查有并发窗口，兜底靠部分唯一索引 uniq_active_task_per_env
+		if strings.Contains(err.Error(), "uniq_active_task_per_env") {
+			return &TaskInFlightError{TaskID: 0, Status: "进行中"}
+		}
 		return err
 	}
 
@@ -905,18 +946,27 @@ func replaceImageTag(image, tag string) string {
 }
 
 // applyDeployment 使用 Server-Side Apply 部署 Deployment
+// applyDeployment 正常提交（保留原签名，调用点不用改）
 func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *unstructured.Unstructured, task *model.DeployTask) error {
+	_, err := s.applyDeploymentWithMode(clientset, obj, task, false)
+	return err
+}
+
+// applyDeploymentWithMode 提交 Deployment；dryRun=true 时走服务端 dry-run：
+// API Server 会完整校验（命名空间、selector、字段合法性），但不落库。
+// 发布前预览用的就是这条路径，避免"预览结果和真实提交行为不一致"。
+func (s *DeployService) applyDeploymentWithMode(clientset *kubernetes.Clientset, obj *unstructured.Unstructured, task *model.DeployTask, dryRun bool) (*appsv1.Deployment, error) {
 	// 转换为 Deployment 对象
 	deployment := &appsv1.Deployment{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.UnstructuredContent(), deployment); err != nil {
-		return fmt.Errorf("failed to convert unstructured object to Deployment: %v", err)
+		return nil, fmt.Errorf("failed to convert unstructured object to Deployment: %v", err)
 	}
 
 	// 模板里没写 spec.selector 时，k8s 侧本来就无法创建 Deployment；
 	// 原实现直接解引用 deployment.Spec.Selector 会 nil pointer panic，把模板错误变成进程崩溃。
 	// 这里提前拒绝并给出可定位的错误（任务状态会落成 FAILED + 明确的失败原因）。
 	if deployment.Spec.Selector == nil {
-		return fmt.Errorf("Deployment %s/%s 模板缺少 spec.selector：Deployment 必须显式声明选择器（matchLabels 或 matchExpressions）",
+		return nil, fmt.Errorf("Deployment %s/%s 模板缺少 spec.selector：Deployment 必须显式声明选择器（matchLabels 或 matchExpressions）",
 			deployment.Namespace, deployment.Name)
 	}
 
@@ -1000,17 +1050,23 @@ func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *un
 			),
 		)
 
-	// 使用 Server-Side Apply 提交资源
-	_, err := clientset.AppsV1().Deployments(deployment.Namespace).Apply(context.TODO(), applyConfig, metav1.ApplyOptions{
+	// 使用 Server-Side Apply 提交资源（dryRun 时 API Server 只校验不落库）
+	opts := metav1.ApplyOptions{
 		FieldManager: "zebra-cicd-controller", // 设置字段管理者
 		Force:        true,                    // 强制覆盖冲突字段
-	})
+	}
+	if dryRun {
+		opts.DryRun = []string{metav1.DryRunAll}
+	}
+	result, err := clientset.AppsV1().Deployments(deployment.Namespace).Apply(context.TODO(), applyConfig, opts)
 	if err != nil {
-		return fmt.Errorf("failed to apply Deployment %s in namespace %s: %v", deployment.Name, deployment.Namespace, err)
+		return nil, fmt.Errorf("failed to apply Deployment %s in namespace %s: %v", deployment.Name, deployment.Namespace, err)
 	}
 
-	log.S().Infof("Applied Deployment: %s in namespace: %s", deployment.Name, deployment.Namespace)
-	return nil
+	if !dryRun {
+		log.S().Infof("Applied Deployment: %s in namespace: %s", deployment.Name, deployment.Namespace)
+	}
+	return result, nil
 }
 
 // updateTaskStatus 更新任务状态（状态机的唯一写入口）。

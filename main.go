@@ -151,6 +151,15 @@ func main() {
 		log.S().Fatalf("auto migrate failed: %v", err)
 	}
 
+	// 同一个「应用 × 环境」同时只允许一条进行中的任务。
+	// 应用层有预检查，但两个请求同时进来会都通过预检查，这里用部分唯一索引兜底。
+	// status 一变（成功/失败）就退出索引范围，所以不会影响历史记录。
+	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_task_per_env
+		ON deploy_tasks (project_id, env_id)
+		WHERE status IN ('PENDING','BUILDING','PUSHING','DEPLOYING')`).Error; err != nil {
+		log.S().Warnf("创建进行中任务唯一索引失败（不影响启动，仅失去并发兜底）: %v", err)
+	}
+
 	// 初始化 Asynq 队列客户端
 	queueClient := queue.NewClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
 	defer queueClient.Close()
