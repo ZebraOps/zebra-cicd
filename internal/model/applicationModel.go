@@ -11,7 +11,12 @@ type ApplicationRequest struct {
 	ListenPort      int    `gorm:"comment:监听端口" json:"listen_port"`
 	HealthCheckType string `gorm:"size:50;comment:健康检查类型(http/tcp/custom)" json:"health_check_type"`
 	HealthCheckURL  string `gorm:"size:255;comment:健康检查URL" json:"health_check_url"`
-	Description     string `gorm:"type:text;comment:描述" json:"description"`
+	// 健康检查的判定条件。默认只认 2xx，但真实服务常把「503 = 还没就绪」「200 但 body 里必需有 ok」
+	// 当成约定，这些用 2xx 表达不了。留空即保持旧行为。
+	HealthCheckExpectedStatus string `gorm:"size:100;comment:期望状态码(如 200 / 200-299 / 200,204)" json:"health_check_expected_status"`
+	HealthCheckBodyContains   string `gorm:"size:255;comment:响应体需包含的字符串" json:"health_check_body_contains"`
+	HealthCheckHeaders        string `gorm:"type:text;comment:健康检查请求头(每行 Key: Value)" json:"health_check_headers"`
+	Description               string `gorm:"type:text;comment:描述" json:"description"`
 	// 发布时用到的镜像信息。之前它们在「创建发布任务」表单里靠人手填，
 	// 每个应用其实固定不变——放到应用上，发布时自动带出，才不会填错。
 	ImageName     string `gorm:"size:255;comment:镜像名称" json:"image_name"`
@@ -19,19 +24,22 @@ type ApplicationRequest struct {
 }
 
 type ApplicationResponse struct {
-	ID              uint              `gorm:"primaryKey" json:"id"`
-	RepoID          uint              `gorm:"not null;comment:关联仓库ID" json:"repo_id"`
-	CName           string            `gorm:"size:255;not null;comment:中文名称" json:"c_name"`
-	EName           string            `gorm:"size:255;not null;comment:英文名称" json:"e_name"`
-	ListenPort      int               `gorm:"comment:监听端口" json:"listen_port"`
-	HealthCheckType string            `gorm:"size:50;comment:健康检查类型(http/tcp/custom)" json:"health_check_type"`
-	HealthCheckURL  string            `gorm:"size:255;comment:健康检查URL" json:"health_check_url"`
-	Description     string            `gorm:"type:text;comment:描述" json:"description"`
-	ImageName       string            `gorm:"size:255;comment:镜像名称" json:"image_name"`
-	HarborProject   string            `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
-	CreatedAt       timeutil.JSONTime `gorm:"comment:创建时间" json:"created_at"`
-	UpdatedAt       timeutil.JSONTime `gorm:"comment:更新时间" json:"updated_at"`
-	DeploymentCount int64             `json:"deployment_count"` // 部署配置数量
+	ID                        uint              `gorm:"primaryKey" json:"id"`
+	RepoID                    uint              `gorm:"not null;comment:关联仓库ID" json:"repo_id"`
+	CName                     string            `gorm:"size:255;not null;comment:中文名称" json:"c_name"`
+	EName                     string            `gorm:"size:255;not null;comment:英文名称" json:"e_name"`
+	ListenPort                int               `gorm:"comment:监听端口" json:"listen_port"`
+	HealthCheckType           string            `gorm:"size:50;comment:健康检查类型(http/tcp/custom)" json:"health_check_type"`
+	HealthCheckURL            string            `gorm:"size:255;comment:健康检查URL" json:"health_check_url"`
+	HealthCheckExpectedStatus string            `gorm:"size:100;comment:期望状态码" json:"health_check_expected_status"`
+	HealthCheckBodyContains   string            `gorm:"size:255;comment:响应体需包含的字符串" json:"health_check_body_contains"`
+	HealthCheckHeaders        string            `gorm:"type:text;comment:健康检查请求头" json:"health_check_headers"`
+	Description               string            `gorm:"type:text;comment:描述" json:"description"`
+	ImageName                 string            `gorm:"size:255;comment:镜像名称" json:"image_name"`
+	HarborProject             string            `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
+	CreatedAt                 timeutil.JSONTime `gorm:"comment:创建时间" json:"created_at"`
+	UpdatedAt                 timeutil.JSONTime `gorm:"comment:更新时间" json:"updated_at"`
+	DeploymentCount           int64             `json:"deployment_count"` // 部署配置数量
 }
 
 // Application 应用服务表

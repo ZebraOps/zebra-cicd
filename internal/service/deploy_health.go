@@ -165,12 +165,18 @@ const healthCheckTimeout = 30 * time.Second
 // 为什么需要：K8s 的 readiness 只说明容器活着；应用可能 500、依赖没连上。
 // 走 API Server 的 Pod proxy 发请求，不要求控制面能直连 Pod IP
 // （kind 里 Pod 在 Docker 网络中，CICD 容器根本路由不过去）。
-func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset kubernetes.Interface, ns string, dep *appsv1.Deployment, healthType, healthURL string, fallbackPort int, allPods bool) (string, error) {
-	if healthURL == "" || (healthType != "" && healthType != "http") {
+func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset kubernetes.Interface, ns string, dep *appsv1.Deployment, spec healthCheckSpec, fallbackPort int) (string, error) {
+	if spec.URL == "" || (spec.Type != "" && spec.Type != "http") {
 		return "", nil // 没配就跳过，不假装检查过
 	}
 
-	path := healthURL
+	matcher, expr, err := parseExpectedStatus(spec.ExpectedStatus)
+	if err != nil {
+		return "", fmt.Errorf("健康检查配置有误: %v", err)
+	}
+	headers := parseHealthHeaders(spec.Headers)
+
+	path := spec.URL
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
@@ -211,25 +217,32 @@ func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset ku
 			passed := 0
 			failed := ""
 			for _, podName := range readyPods {
-				code, err := proxyGet(ctx, clientset, ns, podName, port, path)
-				if err == nil && code >= 200 && code < 300 {
-					passed++
-					if !allPods {
-						return fmt.Sprintf("健康检查通过（GET %s %d）", path, code), nil
-					}
-					continue
-				}
+				code, body, err := proxyHTTP(ctx, clientset, ns, podName, port, path, headers)
 				if err != nil {
 					failed = fmt.Sprintf("%s: %v", podName, err)
-				} else {
-					failed = fmt.Sprintf("%s: GET %s 返回 %d", podName, path, code)
+					break
 				}
-				break
+				if !matcher(code) {
+					failed = fmt.Sprintf("%s: GET %s 返回 %d，不在期望状态码 %s 内", podName, path, code, expr)
+					break
+				}
+				if spec.BodyContains != "" && !strings.Contains(body, spec.BodyContains) {
+					preview := body
+					if len(preview) > 120 {
+						preview = preview[:120] + "…"
+					}
+					failed = fmt.Sprintf("%s: 响应体不含 %q（实际: %s）", podName, spec.BodyContains, preview)
+					break
+				}
+				passed++
+				if !spec.AllPods {
+					return healthPassMessage(podName, path, code, expr, spec.BodyContains, 0, 0), nil
+				}
 			}
 
-			if allPods && len(readyPods) > 0 {
+			if spec.AllPods && len(readyPods) > 0 {
 				if failed == "" && passed == len(readyPods) {
-					return fmt.Sprintf("健康检查通过（%d/%d Pod，GET %s）", passed, len(readyPods), path), nil
+					return fmt.Sprintf("健康检查通过（%d/%d Pod，GET %s 返回 %d，期望 %s）", passed, len(readyPods), path, 200, expr), nil
 				}
 				lastErr = failed
 			} else if failed != "" {
@@ -273,4 +286,17 @@ func proxyGet(ctx context.Context, clientset kubernetes.Interface, ns, pod strin
 	}
 	_ = raw
 	return 200, nil // DoRaw 只有 2xx 才不报错，非 2xx 会带 StatusError
+}
+
+// healthPassMessage 拼一句"通过了什么"，把判定条件写出来，
+// 否则用户不知道"通过"是按哪个标准判的。
+func healthPassMessage(pod, path string, code int, expr, bodyContains string, passed, total int) string {
+	base := fmt.Sprintf("健康检查通过（GET %s 返回 %d，期望 %s）", path, code, expr)
+	if bodyContains != "" {
+		base += fmt.Sprintf("，响应体包含 %q", bodyContains)
+	}
+	if total > 0 {
+		base = fmt.Sprintf("健康检查通过（%d/%d Pod，GET %s 返回 %d，期望 %s）", passed, total, path, code, expr)
+	}
+	return base
 }

@@ -49,19 +49,22 @@ func (s *ApplicationService) CreateApplication(req *model.ApplicationRequest) (*
 	}
 
 	resp := &model.ApplicationResponse{
-		ID:              app.ID,
-		RepoID:          app.RepoID,
-		CName:           app.CName,
-		EName:           app.EName,
-		ListenPort:      app.ListenPort,
-		HealthCheckType: app.HealthCheckType,
-		HealthCheckURL:  app.HealthCheckURL,
-		Description:     app.Description,
-		ImageName:       app.ImageName,
-		HarborProject:   app.HarborProject,
-		CreatedAt:       app.CreatedAt,
-		UpdatedAt:       app.UpdatedAt,
-		DeploymentCount: 0,
+		ID:                        app.ID,
+		RepoID:                    app.RepoID,
+		CName:                     app.CName,
+		EName:                     app.EName,
+		ListenPort:                app.ListenPort,
+		HealthCheckType:           app.HealthCheckType,
+		HealthCheckURL:            app.HealthCheckURL,
+		HealthCheckExpectedStatus: app.HealthCheckExpectedStatus,
+		HealthCheckBodyContains:   app.HealthCheckBodyContains,
+		HealthCheckHeaders:        app.HealthCheckHeaders,
+		Description:               app.Description,
+		ImageName:                 app.ImageName,
+		HarborProject:             app.HarborProject,
+		CreatedAt:                 app.CreatedAt,
+		UpdatedAt:                 app.UpdatedAt,
+		DeploymentCount:           0,
 	}
 	return resp, nil
 }
@@ -101,6 +104,10 @@ func (s *ApplicationService) UpdateApplication(id uint, req *model.ApplicationRe
 	existingApp.ListenPort = req.ListenPort
 	existingApp.HealthCheckType = req.HealthCheckType
 	existingApp.HealthCheckURL = req.HealthCheckURL
+	// 这三个是「健康检查怎么判」的条件，改动必须落库，否则打开页面还是旧值
+	existingApp.HealthCheckExpectedStatus = req.HealthCheckExpectedStatus
+	existingApp.HealthCheckBodyContains = req.HealthCheckBodyContains
+	existingApp.HealthCheckHeaders = req.HealthCheckHeaders
 	existingApp.Description = req.Description
 	existingApp.ImageName = req.ImageName
 	existingApp.HarborProject = req.HarborProject

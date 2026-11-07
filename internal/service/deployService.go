@@ -649,8 +649,14 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 		// 9. Pod Ready 之后再探一次应用自身的健康检查（readiness 不代表应用真能用）
 		dep, getErr := clientset.AppsV1().Deployments(t.Namespace).Get(ctx, t.Name, metav1.GetOptions{})
 		if getErr == nil {
-			health, herr := s.checkApplicationHealth(ctx, clientset, t.Namespace, dep,
-				app.HealthCheckType, app.HealthCheckURL, int(app.ListenPort), allPods)
+			health, herr := s.checkApplicationHealth(ctx, clientset, t.Namespace, dep, healthCheckSpec{
+				Type:           app.HealthCheckType,
+				URL:            app.HealthCheckURL,
+				ExpectedStatus: app.HealthCheckExpectedStatus,
+				BodyContains:   app.HealthCheckBodyContains,
+				Headers:        app.HealthCheckHeaders,
+				AllPods:        allPods,
+			}, int(app.ListenPort))
 			if herr != nil {
 				return herr
 			}

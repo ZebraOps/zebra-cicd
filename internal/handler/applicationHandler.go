@@ -59,19 +59,22 @@ func (r *ApplicationRepository) GetApplicationsWithDeploymentCount(repoID uint) 
 		r.db.Model(&model.ApplicationDeployment{}).Where("application_id = ?", app.ID).Count(&count)
 
 		response := model.ApplicationResponse{
-			ID:              app.ID,
-			RepoID:          app.RepoID,
-			CName:           app.CName,
-			EName:           app.EName,
-			ListenPort:      app.ListenPort,
-			HealthCheckType: app.HealthCheckType,
-			HealthCheckURL:  app.HealthCheckURL,
-			Description:     app.Description,
-			ImageName:       app.ImageName,
-			HarborProject:   app.HarborProject,
-			CreatedAt:       app.CreatedAt,
-			UpdatedAt:       app.UpdatedAt,
-			DeploymentCount: count,
+			ID:                        app.ID,
+			RepoID:                    app.RepoID,
+			CName:                     app.CName,
+			EName:                     app.EName,
+			ListenPort:                app.ListenPort,
+			HealthCheckType:           app.HealthCheckType,
+			HealthCheckURL:            app.HealthCheckURL,
+			HealthCheckExpectedStatus: app.HealthCheckExpectedStatus,
+			HealthCheckBodyContains:   app.HealthCheckBodyContains,
+			HealthCheckHeaders:        app.HealthCheckHeaders,
+			Description:               app.Description,
+			ImageName:                 app.ImageName,
+			HarborProject:             app.HarborProject,
+			CreatedAt:                 app.CreatedAt,
+			UpdatedAt:                 app.UpdatedAt,
+			DeploymentCount:           count,
 		}
 		responses = append(responses, response)
 	}
@@ -93,19 +96,22 @@ func (r *ApplicationRepository) GetAllApplicationsWithDeploymentCount() ([]model
 		var count int64
 		r.db.Model(&model.ApplicationDeployment{}).Where("application_id = ?", app.ID).Count(&count)
 		responses = append(responses, model.ApplicationResponse{
-			ID:              app.ID,
-			RepoID:          app.RepoID,
-			CName:           app.CName,
-			EName:           app.EName,
-			ListenPort:      app.ListenPort,
-			HealthCheckType: app.HealthCheckType,
-			HealthCheckURL:  app.HealthCheckURL,
-			Description:     app.Description,
-			ImageName:       app.ImageName,
-			HarborProject:   app.HarborProject,
-			CreatedAt:       app.CreatedAt,
-			UpdatedAt:       app.UpdatedAt,
-			DeploymentCount: count,
+			ID:                        app.ID,
+			RepoID:                    app.RepoID,
+			CName:                     app.CName,
+			EName:                     app.EName,
+			ListenPort:                app.ListenPort,
+			HealthCheckType:           app.HealthCheckType,
+			HealthCheckURL:            app.HealthCheckURL,
+			HealthCheckExpectedStatus: app.HealthCheckExpectedStatus,
+			HealthCheckBodyContains:   app.HealthCheckBodyContains,
+			HealthCheckHeaders:        app.HealthCheckHeaders,
+			Description:               app.Description,
+			ImageName:                 app.ImageName,
+			HarborProject:             app.HarborProject,
+			CreatedAt:                 app.CreatedAt,
+			UpdatedAt:                 app.UpdatedAt,
+			DeploymentCount:           count,
 		})
 	}
 	return responses, nil
