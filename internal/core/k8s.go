@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -34,8 +35,10 @@ func normalizeCertData(v string) []byte {
 	return []byte(trimmed)
 }
 
-// NewK8sClientFromClusterConfig 根据集群配置创建K8s客户端
-func NewK8sClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, token string, skipVerify bool) (*kubernetes.Clientset, error) {
+// NewRestConfigFromClusterConfig 构造 rest.Config。
+// 抽出来是为了让 typed client（kubernetes.Clientset）和 dynamic client 共用同一套认证，
+// 后者要用来 apply 这类没有 typed API 的资源（StatefulSet/CronJob/Ingress...）。
+func NewRestConfigFromClusterConfig(apiServer, caCert, clientCert, clientKey, token string, skipVerify bool) (*rest.Config, error) {
 	var config *rest.Config
 
 	if token != "" {
@@ -71,7 +74,25 @@ func NewK8sClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, tok
 		config.TLSClientConfig.CAFile = ""
 	}
 
+	return config, nil
+}
+
+// NewK8sClientFromClusterConfig 根据集群配置创建K8s客户端
+func NewK8sClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, token string, skipVerify bool) (*kubernetes.Clientset, error) {
+	config, err := NewRestConfigFromClusterConfig(apiServer, caCert, clientCert, clientKey, token, skipVerify)
+	if err != nil {
+		return nil, err
+	}
 	return kubernetes.NewForConfig(config)
+}
+
+// NewDynamicClientFromClusterConfig 动态客户端：按 GVR apply 任意资源
+func NewDynamicClientFromClusterConfig(apiServer, caCert, clientCert, clientKey, token string, skipVerify bool) (dynamic.Interface, error) {
+	config, err := NewRestConfigFromClusterConfig(apiServer, caCert, clientCert, clientKey, token, skipVerify)
+	if err != nil {
+		return nil, err
+	}
+	return dynamic.NewForConfig(config)
 }
 
 // NewK8sClientFromKubeConfig 从kubeconfig文件创建K8s客户端

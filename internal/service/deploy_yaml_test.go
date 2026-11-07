@@ -52,13 +52,16 @@ func TestApplyYAMLResources_Validation(t *testing.T) {
 			wantErr: "资源缺少必要字段 (Kind: )",
 		},
 		{
-			name:        "不支持的资源类型只告警",
-			yaml:        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: zebra\n",
-			wantNoError: true,
+			// Secret 现在由 dynamic client 应用；没有 dynamic client 时必须明确报错，
+			// 不能像旧版那样"告警后当成功"——那会让用户以为部署上去了。
+			name:    "dynamic 资源在客户端缺失时报错",
+			yaml:    "apiVersion: v1\nkind: Secret\nmetadata:\n  name: zebra\n",
+			wantErr: "资源 Secret 需要 dynamic client，但当前未初始化",
 		},
 		{
-			name:       "多文档中有一份非法",
-			yaml:       "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ok\n---\nkind: [unclosed\n",
+			name: "多文档中有一份非法",
+			// 非法文档放第一位：apply 是按文档顺序执行的，先命中 YAML 解析错误才测得到这条
+			yaml:       "kind: [unclosed\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: ok\n",
 			wantErr:    "YAML 格式错误: ",
 			wantPrefix: true,
 		},
@@ -66,7 +69,7 @@ func TestApplyYAMLResources_Validation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := svc.applyYAMLResources(nil, tc.yaml, nil)
+			_, err := svc.applyYAMLResources(nil, nil, tc.yaml, nil)
 			if tc.wantNoError {
 				if err != nil {
 					t.Fatalf("期望成功，实际错误: %v", err)

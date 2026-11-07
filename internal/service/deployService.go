@@ -25,6 +25,7 @@ import (
 	appsv1apply "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1apply "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -607,7 +608,12 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 	renderedYAML := s.renderTemplate(deploymentTemplate.Content, task)
 
 	// 7. 解析YAML并创建K8s资源
-	targets, err := s.applyYAMLResources(clientset, renderedYAML, task)
+	dyn, dynErr := s.getDynamicClientByCluster(cluster)
+	if dynErr != nil {
+		log.S().Warnf("Task %d: dynamic client 初始化失败（StatefulSet/CronJob 等资源将无法应用）: %v", task.ID, dynErr)
+	}
+
+	targets, err := s.applyYAMLResources(clientset, dyn, renderedYAML, task)
 	if err != nil {
 		return err
 	}
@@ -660,6 +666,14 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 	return nil
 }
 
+// getDynamicClientByCluster 动态客户端（apply StatefulSet/CronJob/Ingress 这类资源用）
+func (s *DeployService) getDynamicClientByCluster(cluster model.K8SCluster) (dynamic.Interface, error) {
+	return core.NewDynamicClientFromClusterConfig(
+		cluster.ApiServer, cluster.CaCert, cluster.ClientCert, cluster.ClientKey,
+		cluster.Token, cluster.SkipVerify,
+	)
+}
+
 // getK8sClientByCluster 根据集群信息创建K8s客户端
 func (s *DeployService) getK8sClientByCluster(cluster model.K8SCluster) (*kubernetes.Clientset, error) {
 	// 使用core包中的方法创建客户端
@@ -701,7 +715,7 @@ func (s *DeployService) renderTemplate(templateContent string, task *model.Deplo
 }
 
 // applyYAMLResources 应用YAML资源到K8s集群
-func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yamlContent string, task *model.DeployTask) ([]deploymentTarget, error) {
+func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, dyn dynamic.Interface, yamlContent string, task *model.DeployTask) ([]deploymentTarget, error) {
 	processedContent := strings.ReplaceAll(yamlContent, "\\n", "\n")
 	processedContent = strings.ReplaceAll(processedContent, "\r\n", "\n")
 	processedContent = strings.ReplaceAll(processedContent, "\r", "\n")
@@ -746,15 +760,27 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 		case "ConfigMap":
 			name := s.extractValueFromMetadata(rawObj, "name")
 			ns := s.extractValueFromMetadata(rawObj, "namespace")
+			ns = nsOrDefault(ns, task)
+			var before map[string]string
+			if old, err := clientset.CoreV1().ConfigMaps(ns).Get(context.TODO(), name, metav1.GetOptions{}); err == nil {
+				before = old.Data
+			}
+			after, _, _ := unstructured.NestedStringMap(obj.Object, "data")
 			if err := s.applyConfigMap(name, ns, clientset, obj); err != nil {
 				return applied, err
 			}
+			cmAction := "updated"
+			if before == nil {
+				cmAction = "created"
+			}
+			changes = append(changes, ResourceChange{
+				Kind: "ConfigMap", Namespace: ns, Name: name, Action: cmAction,
+				Before: "", After: configMapDiff(before, after),
+			})
 			log.S().Infof("Applied ConfigMap: %s/%s", ns, name)
 		case "Deployment":
 			ns := s.extractValueFromMetadata(rawObj, "namespace")
-			if ns == "" {
-				ns = task.K8sNamespace
-			}
+			ns = nsOrDefault(ns, task)
 			name := s.extractValueFromMetadata(rawObj, "name")
 			afterImage := deploymentImageFrom(obj)
 			beforeImage, exists := snapshotDeployment(clientset, ns, name)
@@ -774,19 +800,39 @@ func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, yaml
 			log.S().Infof("Applied Deployment %s/%s (%s → %s)", ns, name, beforeImage, afterImage)
 		case "Service":
 			ns := s.extractValueFromMetadata(rawObj, "namespace")
-			if ns == "" {
-				ns = task.K8sNamespace
-			}
+			ns = nsOrDefault(ns, task)
 			name := s.extractValueFromMetadata(rawObj, "name")
+			var beforeSvc *corev1.Service
+			if old, err := clientset.CoreV1().Services(ns).Get(context.TODO(), name, metav1.GetOptions{}); err == nil {
+				beforeSvc = old
+			}
 			if err := s.applyService(clientset, obj); err != nil {
 				return applied, err
 			}
+			afterSvc, _ := clientset.CoreV1().Services(ns).Get(context.TODO(), name, metav1.GetOptions{})
+			svcAction := "updated"
+			if beforeSvc == nil {
+				svcAction = "created"
+			}
 			changes = append(changes, ResourceChange{
-				Kind: "Service", Namespace: ns, Name: name, Action: "applied",
+				Kind: "Service", Namespace: ns, Name: name, Action: svcAction,
+				Before: serviceSummary(beforeSvc), After: serviceSummary(afterSvc),
 			})
 			log.S().Infof("Applied Service %s/%s", ns, name)
 		default:
-			log.S().Warnf("Unsupported resource type: %s", kind)
+			ns := s.extractValueFromMetadata(rawObj, "namespace")
+			ns = nsOrDefault(ns, task)
+			name := s.extractValueFromMetadata(rawObj, "name")
+			if dyn == nil {
+				return applied, fmt.Errorf("资源 %s 需要 dynamic client，但当前未初始化", kind)
+			}
+			if err := s.applyUnstructured(dyn, obj, false); err != nil {
+				return applied, err
+			}
+			changes = append(changes, ResourceChange{
+				Kind: kind, Namespace: ns, Name: name, Action: "applied",
+			})
+			logApplied(kind, ns, name)
 		}
 	}
 
