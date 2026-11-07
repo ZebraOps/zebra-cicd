@@ -146,6 +146,7 @@ func main() {
 		&model.Application{}, // 添加新的模型
 		&model.ApplicationDeployment{},
 		&model.ApplicationDeploymentHistory{},
+		&model.GitServer{},
 		&model.Language{},
 		&model.DeployTaskEvent{}, // 状态迁移时间线
 	); err != nil {
@@ -245,6 +246,9 @@ func main() {
 	languageRepo := handler.NewLanguageRepository(db)
 	languageSvc := service.NewLanguageService(languageRepo)
 
+	// 代码仓库服务（站点 + 凭证，带连通性测试）
+	gitServerSvc := service.NewGitServerService(db)
+
 	// 注册路由
 	api.RegisterK8SRoutes(r, k8sSvc)
 	api.RegisterServerRoutes(r, serverSvc)
@@ -256,6 +260,7 @@ func main() {
 	api.RegisterHealthRoutes(r, db)
 	api.RegisterApplicationRoutes(r, appSvc)
 	api.RegisterLanguageRoutes(r, languageSvc)
+	api.RegisterGitServerRoutes(r, gitServerSvc)
 	api.RegisterDocsRoutes(r)
 
 	// --- 启动 Asynq worker server ---
