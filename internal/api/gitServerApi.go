@@ -98,6 +98,21 @@ func testGitServerDraftHandler(c *gin.Context, svc *service.GitServerService) {
 	types.Success(c, res)
 }
 
+// syncReposHandler 从该站点同步项目到「项目管理 → 项目列表」
+func syncReposHandler(c *gin.Context, svc *service.GitServerService) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "无效的 ID")
+		return
+	}
+	res, err := svc.SyncRepos(uint(id))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, res)
+}
+
 // RegisterGitServerRoutes 注册代码仓库服务相关路由
 func RegisterGitServerRoutes(r *gin.Engine, svc *service.GitServerService) {
 	g := r.Group("/api/git-servers")
@@ -108,5 +123,6 @@ func RegisterGitServerRoutes(r *gin.Engine, svc *service.GitServerService) {
 		g.DELETE("/:id", func(c *gin.Context) { deleteGitServerHandler(c, svc) })
 		g.POST("/test", func(c *gin.Context) { testGitServerDraftHandler(c, svc) })
 		g.POST("/:id/test", func(c *gin.Context) { testGitServerHandler(c, svc) })
+		g.POST("/:id/sync-repos", func(c *gin.Context) { syncReposHandler(c, svc) })
 	}
 }
