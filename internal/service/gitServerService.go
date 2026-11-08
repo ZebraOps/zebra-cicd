@@ -122,6 +122,13 @@ func normalizeGitServer(g *model.GitServer) error {
 			return fmt.Errorf("API 地址必填（自建站点请填到根域名，如 https://gitlab.example.com）")
 		}
 	}
+	// 把「网页地址」纠正成「API 地址」：用户很自然会填 https://github.com，
+	// 那是网页，API 在 https://api.github.com，否则探测会返回 406（实测）
+	lower := strings.ToLower(g.APIURL)
+	if g.Platform == "github" && (lower == "https://github.com" || lower == "http://github.com" ||
+		lower == "https://www.github.com" || lower == "github.com") {
+		g.APIURL = "https://api.github.com"
+	}
 	if g.DefaultBranch == "" {
 		g.DefaultBranch = "main"
 	}
@@ -220,7 +227,11 @@ func probeGitServer(g model.GitServer) *GitProbeResult {
 		return res
 	}
 	if resp.StatusCode >= 300 {
-		res.Message = fmt.Sprintf("接口返回 %d：%s", resp.StatusCode, snippet(body))
+		hint := ""
+		if resp.StatusCode == 404 || resp.StatusCode == 406 {
+			hint = "（看起来填的是网页地址：GitHub 请用 https://api.github.com，GitLab 用站点根域名）"
+		}
+		res.Message = fmt.Sprintf("接口返回 %d%s：%s", resp.StatusCode, hint, snippet(body))
 		return res
 	}
 
