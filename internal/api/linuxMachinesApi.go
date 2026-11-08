@@ -21,6 +21,18 @@ import (
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /api/linux-machines/{id} [get]
+// maskServerCredential 抹掉私钥/密码再返回。
+// 原来 GET /api/linux-machines 会把 root 的私钥明文吐出来，
+// 任何有「节点管理」权限的人都能拿走——和 Git 站点那边「令牌只写不读」保持一致。
+func maskServerCredential(s *model.Server) *model.Server {
+	if s == nil {
+		return nil
+	}
+	s.HasCredential = s.PrivateKey != "" || s.Password != ""
+	s.PrivateKey = ""
+	s.Password = ""
+	return s
+}
 func GetServerHandler(c *gin.Context, svc *service.ServerService) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
@@ -34,7 +46,7 @@ func GetServerHandler(c *gin.Context, svc *service.ServerService) {
 		types.Error(c, http.StatusNotFound, "server not found")
 		return
 	}
-	types.Success(c, server)
+	types.Success(c, maskServerCredential(server))
 }
 
 // ListServersHandler 获取服务器列表
@@ -94,6 +106,9 @@ func ListServersHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 
+	for i := range servers {
+		maskServerCredential(&servers[i])
+	}
 	types.PageSuccess(c, total, servers)
 }
 
@@ -118,7 +133,7 @@ func CreateServerHandler(c *gin.Context, svc *service.ServerService) {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, req)
+	types.Success(c, maskServerCredential(&req))
 }
 
 // UpdateServerHandler 更新服务器
@@ -186,7 +201,7 @@ func UpdateServerHandler(c *gin.Context, svc *service.ServerService) {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, existingServer)
+	types.Success(c, maskServerCredential(existingServer))
 }
 
 // DeleteServerHandler 删除服务器
