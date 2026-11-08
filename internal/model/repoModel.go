@@ -20,8 +20,10 @@ type RepoResp struct {
 	Platform       string `gorm:"size:100;default:'k8s';comment:部署平台(k8s/linux)" json:"platform"`
 	// 来源站点：从哪个 Git 站点同步来的（配置管理 → 代码仓库）。
 	// ExternalID 是站点内的项目 ID，同步时用它认领，避免重复建。
-	GitServerID   uint              `gorm:"index;comment:来源Git站点ID" json:"git_server_id"`
-	ExternalID    int               `gorm:"index;comment:站点内项目ID" json:"external_id"`
+	GitServerID uint `gorm:"index;comment:来源Git站点ID" json:"git_server_id"`
+	ExternalID  int  `gorm:"index;comment:站点内项目ID" json:"external_id"`
+	// ExternalPath 项目在站点里的完整路径（owner/repo）。GitHub/Gitee 的分支接口只认路径
+	ExternalPath  string            `gorm:"size:255;index;comment:站点内项目路径" json:"external_path"`
 	DefaultBranch string            `gorm:"size:100;comment:默认分支" json:"default_branch"`
 	CreatedAt     timeutil.JSONTime `json:"created_at"`
 	UpdatedAt     timeutil.JSONTime `json:"updated_at"`
@@ -42,8 +44,10 @@ type Repo struct {
 	Platform       string `gorm:"size:100;default:'k8s';comment:部署平台(k8s/linux)" json:"platform"`
 	// 来源站点：从哪个 Git 站点同步来的（配置管理 → 代码仓库）。
 	// ExternalID 是站点内的项目 ID，同步时用它认领，避免重复建。
-	GitServerID   uint              `gorm:"index;comment:来源Git站点ID" json:"git_server_id"`
-	ExternalID    int               `gorm:"index;comment:站点内项目ID" json:"external_id"`
+	GitServerID uint `gorm:"index;comment:来源Git站点ID" json:"git_server_id"`
+	ExternalID  int  `gorm:"index;comment:站点内项目ID" json:"external_id"`
+	// ExternalPath 项目在站点里的完整路径（owner/repo）。GitHub/Gitee 的分支接口只认路径
+	ExternalPath  string            `gorm:"size:255;index;comment:站点内项目路径" json:"external_path"`
 	DefaultBranch string            `gorm:"size:100;comment:默认分支" json:"default_branch"`
 	CreatedAt     timeutil.JSONTime `gorm:"type:timestamp;comment:创建时间" json:"created_at"`
 	UpdatedAt     timeutil.JSONTime `gorm:"type:timestamp;comment:更新时间" json:"updated_at"`

@@ -137,13 +137,14 @@ func listGitRefsHandler(c *gin.Context, svc *service.GitServerService) {
 		types.Error(c, http.StatusBadRequest, "无效的 ID")
 		return
 	}
-	projectID, err := strconv.Atoi(c.Query("project_id"))
-	if err != nil || projectID <= 0 {
-		types.Error(c, http.StatusBadRequest, "缺少 project_id")
+	// 用项目完整路径而不是数字 ID：GitHub/Gitee 的分支接口只认 owner/repo
+	projectPath := c.Query("path")
+	if projectPath == "" {
+		types.Error(c, http.StatusBadRequest, "缺少 path（项目完整路径，如 zebra-ops/zebra-cicd）")
 		return
 	}
 	kind := c.DefaultQuery("kind", "branch")
-	refs, err := svc.ListRefs(uint(id), projectID, kind)
+	refs, err := svc.ListRefs(uint(id), projectPath, kind, c.Query("search"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
@@ -159,13 +160,14 @@ func importGitProjectsHandler(c *gin.Context, svc *service.GitServerService) {
 		return
 	}
 	var req struct {
-		ProjectIDs []int `json:"project_ids"`
+		// 传项目完整路径（owner/repo）：三平台通用
+		ProjectPaths []string `json:"project_paths"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := svc.ImportProjects(uint(id), req.ProjectIDs)
+	res, err := svc.ImportProjects(uint(id), req.ProjectPaths)
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return

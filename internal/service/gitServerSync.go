@@ -51,7 +51,7 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 		return nil, fmt.Errorf("目前只支持从 GitLab 同步项目（当前平台: %s）", g.Platform)
 	}
 
-	projects, err := fetchGitLabProjects(*g)
+	projects, err := s.listAllRemoteRepos(*g)
 	if err != nil {
 		return nil, err
 	}
@@ -60,21 +60,16 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 	for _, p := range projects {
 		// GitLab 里「计划删除」的项目会被改名成 xxx-deletion_scheduled-<时间戳>，
 		// 它们还不是真删掉，但对我们是噪声：同步进来只会让项目列表多两条僵尸
-		if isPendingDeletion(p) {
+		if isPendingDeletionPath(p.FullPath) {
 			res.Skipped++
-			res.Details = append(res.Details, fmt.Sprintf("%s: 计划删除中，跳过", p.PathWithNamespace))
-			continue
-		}
-		if p.Archived {
-			res.Skipped++
-			res.Details = append(res.Details, fmt.Sprintf("%s: 已归档，跳过", p.PathWithNamespace))
+			res.Details = append(res.Details, fmt.Sprintf("%s: 计划删除中，跳过", p.FullPath))
 			continue
 		}
 
 		created, err := s.upsertRepo(*g, p)
 		if err != nil {
 			res.Skipped++
-			res.Details = append(res.Details, fmt.Sprintf("%s: %v", p.PathWithNamespace, err))
+			res.Details = append(res.Details, fmt.Sprintf("%s: %v", p.FullPath, err))
 			continue
 		}
 		if created {
@@ -112,51 +107,6 @@ func defaultIfEmpty(v, fallback string) string {
 	return fallback
 }
 
-// fetchGitLabProjects 分页拉取当前令牌可见的项目（按最近活动排序，最多 1000 个）
-func fetchGitLabProjects(g model.GitServer) ([]gitlabProject, error) {
-	base := strings.TrimRight(g.APIURL, "/")
-	if !strings.Contains(base, "/api/") {
-		base += "/api/v4"
-	}
-
-	client := &http.Client{Timeout: 20 * time.Second}
-	all := make([]gitlabProject, 0, 100)
-
-	for page := 1; page <= 10; page++ {
-		url := fmt.Sprintf("%s/projects?membership=true&per_page=100&page=%d&order_by=last_activity_at&simple=false", base, page)
-		req, err := http.NewRequest(http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("PRIVATE-TOKEN", strings.TrimSpace(g.Token))
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("请求 GitLab 失败: %v", humanizeGitError(err))
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("认证失败（%d）：令牌无效或没有 read_api 权限", resp.StatusCode)
-		}
-		if resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("GitLab 返回 %d：%s", resp.StatusCode, snippet(body))
-		}
-
-		var batch []gitlabProject
-		if err := json.Unmarshal(body, &batch); err != nil {
-			return nil, fmt.Errorf("解析项目列表失败: %v", err)
-		}
-		all = append(all, batch...)
-		if len(batch) < 100 {
-			break
-		}
-	}
-	return all, nil
-}
-
-// normalizeRepoURL 去掉末尾斜杠和 .git 后缀，统一小写，用于"同一个仓库"的判定
 func normalizeRepoURL(u string) string {
 	v := strings.ToLower(strings.TrimSpace(u))
 	v = strings.TrimSuffix(v, "/")
@@ -171,12 +121,6 @@ func lastPathSegment(u string) string {
 		return u
 	}
 	return parts[len(parts)-1]
-}
-
-// isPendingDeletion GitLab 给"已计划删除"的项目改名，包含 deletion_scheduled 标记
-func isPendingDeletion(p gitlabProject) bool {
-	v := strings.ToLower(p.Path + " " + p.PathWithNamespace)
-	return strings.Contains(v, "deletion_scheduled") || strings.Contains(v, "deletion-scheduled")
 }
 
 // fetchProjectLanguage 取项目的主语言（GitLab 的项目列表不带这个字段）。
@@ -230,19 +174,22 @@ func normalizeLanguage(lang string) string {
 	return strings.ToLower(lang)
 }
 
-// upsertRepo 把一个站点项目写进 repos：按 external_id 认领，认不到再按地址归一化认领。
+// upsertRepo 把一个站点项目写进 repos：先按 external_path 认领，认不到再按地址归一化认领。
 // 返回 created=true 表示是新建的。
-func (s *GitServerService) upsertRepo(g model.GitServer, p gitlabProject) (created bool, err error) {
-	language := fetchProjectLanguage(g, p.ID)
+func (s *GitServerService) upsertRepo(g model.GitServer, p remoteRepo) (created bool, err error) {
+	language := normalizeLanguage(p.Language)
+	if language == "" && (g.Platform == "gitlab" || g.Platform == "gitea") {
+		language = normalizeLanguage(fetchProjectLanguage(g, p.ID))
+	}
 
 	var existing model.Repo
-	findErr := s.db.Where("git_server_id = ? AND external_id = ?", g.ID, p.ID).First(&existing).Error
+	findErr := s.db.Where("git_server_id = ? AND external_path = ?", g.ID, p.FullPath).First(&existing).Error
 	if findErr != nil && findErr != gorm.ErrRecordNotFound {
 		return false, findErr
 	}
+	// 老数据没有 external_path/external_id：用归一化地址认领，避免同步后出现重复行
 	if findErr == gorm.ErrRecordNotFound {
-		// 老数据没有 external_id：用归一化后的地址认领，避免同步后出现重复行
-		norm := normalizeRepoURL(p.HTTPURLToRepo)
+		norm := normalizeRepoURL(p.HTTPURL)
 		var candidates []model.Repo
 		if e := s.db.Where("repo_url ILIKE ?", "%"+lastPathSegment(norm)+"%").Limit(20).Find(&candidates).Error; e == nil {
 			for _, c := range candidates {
@@ -256,15 +203,16 @@ func (s *GitServerService) upsertRepo(g model.GitServer, p gitlabProject) (creat
 
 	if findErr == gorm.ErrRecordNotFound {
 		repo := model.Repo{
-			CName:          uniqueRepoName(s.db, p.Name, p.PathWithNamespace),
-			EName:          uniqueRepoName(s.db, p.Path, p.PathWithNamespace),
-			RepoURL:        p.HTTPURLToRepo,
-			RepoSSHURL:     p.SSHURLToRepo,
+			CName:          uniqueRepoName(s.db, p.Name, p.FullPath),
+			EName:          uniqueRepoName(s.db, p.Path, p.FullPath),
+			RepoURL:        p.HTTPURL,
+			RepoSSHURL:     p.SSHURL,
 			RepoDesc:       p.Description,
 			RepoNumber:     fmt.Sprint(p.ID),
 			RepoLanguage:   language,
 			GitServerID:    g.ID,
 			ExternalID:     p.ID,
+			ExternalPath:   p.FullPath,
 			DefaultBranch:  defaultIfEmpty(p.DefaultBranch, g.DefaultBranch),
 			RepoDeployType: "k8s",
 		}
@@ -274,14 +222,14 @@ func (s *GitServerService) upsertRepo(g model.GitServer, p gitlabProject) (creat
 		return true, nil
 	}
 
-	existing.RepoURL = p.HTTPURLToRepo
-	existing.RepoSSHURL = p.SSHURLToRepo
+	existing.RepoURL = p.HTTPURL
+	existing.RepoSSHURL = p.SSHURL
 	existing.RepoDesc = p.Description
 	existing.RepoNumber = fmt.Sprint(p.ID)
 	existing.GitServerID = g.ID
 	existing.ExternalID = p.ID
+	existing.ExternalPath = p.FullPath
 	existing.DefaultBranch = defaultIfEmpty(p.DefaultBranch, g.DefaultBranch)
-	// 语言只在拿到时覆盖：拿不到就保留本地已有值
 	if language != "" {
 		existing.RepoLanguage = language
 	}
@@ -289,4 +237,26 @@ func (s *GitServerService) upsertRepo(g model.GitServer, p gitlabProject) (creat
 		return false, err
 	}
 	return false, nil
+}
+
+// listAllRemoteRepos 分页把站点里所有项目拉下来（整站同步用，最多 1000 个）
+func (s *GitServerService) listAllRemoteRepos(g model.GitServer) ([]remoteRepo, error) {
+	all := make([]remoteRepo, 0, 100)
+	for page := 1; page <= 10; page++ {
+		batch, err := s.listRemoteRepos(g, "", page, 100)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < 100 {
+			break
+		}
+	}
+	return all, nil
+}
+
+// isPendingDeletionPath GitLab 给"已计划删除"的项目改名，路径里带 deletion_scheduled
+func isPendingDeletionPath(fullPath string) bool {
+	v := strings.ToLower(fullPath)
+	return strings.Contains(v, "deletion_scheduled") || strings.Contains(v, "deletion-scheduled")
 }

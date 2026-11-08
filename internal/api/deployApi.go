@@ -175,7 +175,7 @@ func gitRefsHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, "application_id 与 env_id 必填")
 		return
 	}
-	kind, refs, err := svc.GitRefsForApplication(uint(appID), uint(envID), c.Query("kind"))
+	kind, refs, err := svc.GitRefsForApplication(uint(appID), uint(envID), c.Query("kind"), c.Query("search"))
 	if err != nil {
 		// 拉不到不算致命：前端退回手填，别把整个表单卡死
 		types.Error(c, http.StatusBadRequest, err.Error())
