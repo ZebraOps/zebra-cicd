@@ -21,6 +21,16 @@ import (
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /api/k8s/clusters/{id} [get]
+// maskClusterCredential 抹掉证书私钥与 Token 再返回（列表/详情本来会明文吐出来）。
+func maskClusterCredential(k *model.K8SCluster) *model.K8SCluster {
+	if k == nil {
+		return nil
+	}
+	k.HasCredential = k.Token != "" || k.ClientKey != ""
+	k.Token = ""
+	k.ClientKey = ""
+	return k
+}
 func GetClusterByIDHandler(c *gin.Context, svc *service.K8SService) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
@@ -34,7 +44,7 @@ func GetClusterByIDHandler(c *gin.Context, svc *service.K8SService) {
 		types.Error(c, http.StatusNotFound, "cluster not found")
 		return
 	}
-	types.Success(c, cluster)
+	types.Success(c, maskClusterCredential(cluster))
 }
 
 // ListClustersHandler 获取K8s集群列表
@@ -95,6 +105,9 @@ func ListClustersHandler(c *gin.Context, svc *service.K8SService) {
 		return
 	}
 
+	for i := range clusters {
+		maskClusterCredential(&clusters[i])
+	}
 	types.PageSuccess(c, total, clusters)
 }
 
@@ -167,7 +180,7 @@ func UpdateClusterHandler(c *gin.Context, svc *service.K8SService) {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, existingCluster)
+	types.Success(c, maskClusterCredential(existingCluster))
 }
 
 // DeleteClusterHandler 删除K8s集群
