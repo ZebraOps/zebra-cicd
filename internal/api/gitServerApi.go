@@ -175,6 +175,26 @@ func importGitProjectsHandler(c *gin.Context, svc *service.GitServerService) {
 	types.Success(c, res)
 }
 
+// getGitProjectHandler 取单个项目详情（新建仓库时选完项目自动带出字段）
+func getGitProjectHandler(c *gin.Context, svc *service.GitServerService) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "无效的 ID")
+		return
+	}
+	path := c.Query("path")
+	if path == "" {
+		types.Error(c, http.StatusBadRequest, "缺少 path")
+		return
+	}
+	d, err := svc.GetProjectDetail(uint(id), path)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, d)
+}
+
 // RegisterGitServerRoutes 注册代码仓库服务相关路由
 func RegisterGitServerRoutes(r *gin.Engine, svc *service.GitServerService) {
 	g := r.Group("/api/git-servers")
@@ -188,6 +208,7 @@ func RegisterGitServerRoutes(r *gin.Engine, svc *service.GitServerService) {
 		g.POST("/:id/sync-repos", func(c *gin.Context) { syncReposHandler(c, svc) })
 		// 浏览站点里的项目 / 分支 / 标签（导入与选 Git 引用用）
 		g.GET("/:id/projects", func(c *gin.Context) { listGitProjectsHandler(c, svc) })
+		g.GET("/:id/project", func(c *gin.Context) { getGitProjectHandler(c, svc) })
 		g.GET("/:id/refs", func(c *gin.Context) { listGitRefsHandler(c, svc) })
 		g.POST("/:id/import-repos", func(c *gin.Context) { importGitProjectsHandler(c, svc) })
 	}

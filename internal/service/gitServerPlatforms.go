@@ -431,3 +431,37 @@ func shortSHA(s string) string {
 	}
 	return s
 }
+
+// ProjectDetail 新建仓库时的"选一个项目就带出字段"用
+type ProjectDetail struct {
+	FullPath      string `json:"full_path"`
+	Name          string `json:"name"`
+	EName         string `json:"e_name"`
+	HTTPURL       string `json:"http_url"`
+	SSHURL        string `json:"ssh_url"`
+	Description   string `json:"description"`
+	DefaultBranch string `json:"default_branch"`
+	Language      string `json:"language"`
+	ExternalID    int    `json:"external_id"`
+}
+
+// GetProjectDetail 取单个项目详情，顺便给出新建仓库要填的默认值
+func (s *GitServerService) GetProjectDetail(id uint, path string) (*ProjectDetail, error) {
+	g, err := s.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	r, err := s.getRemoteRepo(*g, path)
+	if err != nil {
+		return nil, err
+	}
+	lang := normalizeLanguage(r.Language)
+	if lang == "" && (g.Platform == "gitlab" || g.Platform == "gitea") {
+		lang = normalizeLanguage(fetchProjectLanguage(*g, r.ID))
+	}
+	return &ProjectDetail{
+		FullPath: r.FullPath, Name: r.Name, EName: r.Path,
+		HTTPURL: r.HTTPURL, SSHURL: r.SSHURL, Description: r.Description,
+		DefaultBranch: r.DefaultBranch, Language: lang, ExternalID: r.ID,
+	}, nil
+}
