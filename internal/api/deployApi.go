@@ -461,6 +461,36 @@ func listVersionsHandler(c *gin.Context, svc *service.DeployService) {
 }
 
 // RegisterDeployRoutes 注册部署相关路由
+// retryBatchHandler 从失败处重试：只重跑没成功的，已上线的不动
+func retryBatchHandler(c *gin.Context, svc *service.DeployService) {
+	var req struct {
+		FromSeq int `json:"from_seq"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	n, first, err := svc.RetryBatchFrom(c.Param("batchID"), req.FromSeq)
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"retried": n, "first_task_id": first})
+}
+
+// reorderBatchHandler 调整批次顺序（仅限未成功的任务）
+func reorderBatchHandler(c *gin.Context, svc *service.DeployService) {
+	var req struct {
+		TaskIDs []uint `json:"task_ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := svc.ReorderBatch(c.Param("batchID"), req.TaskIDs); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"message": "ok"})
+}
+
 func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 	g := r.Group("/api/deploys")
 	{
@@ -478,6 +508,12 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		})
 		g.POST("/batch/:batchID/cancel", func(c *gin.Context) {
 			cancelBatchHandler(c, svc)
+		})
+		g.POST("/batch/:batchID/retry", func(c *gin.Context) {
+			retryBatchHandler(c, svc)
+		})
+		g.POST("/batch/:batchID/reorder", func(c *gin.Context) {
+			reorderBatchHandler(c, svc)
 		})
 
 		g.GET("/:id", func(c *gin.Context) {
