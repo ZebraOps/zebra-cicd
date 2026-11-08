@@ -90,7 +90,9 @@ func (r *RepoRepository) ListWithConditions(conditions types.RepoQueryConditions
 	}
 
 	if conditions.Language != "" {
-		db = db.Where("repo_language LIKE ?", "%"+conditions.Language+"%")
+		// 语言表的 name 是 Python/Node 这种首字母大写，repos 里同步进来的是小写，
+		// 用 LIKE 会一条都查不到（实测按「开发语言」筛选列表为空）
+		db = db.Where("LOWER(repo_language) LIKE LOWER(?)", "%"+conditions.Language+"%")
 	}
 
 	if conditions.Manager != "" {
