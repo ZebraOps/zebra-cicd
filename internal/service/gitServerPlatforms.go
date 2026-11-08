@@ -63,8 +63,11 @@ func apiBase(g model.GitServer) string {
 			base = "https://api.github.com"
 		}
 	case "gitee":
-		if !strings.Contains(base, "/api/") {
+		// 只有官方站点或留空才补官方路径：Gitee 企业版/自建实例的域名不能写死
+		if base == "" || base == "https://gitee.com" {
 			base = "https://gitee.com/api/v5"
+		} else if !strings.Contains(base, "/api/") {
+			base += "/api/v5"
 		}
 	}
 	return base
