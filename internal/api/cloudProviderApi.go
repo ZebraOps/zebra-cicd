@@ -21,6 +21,16 @@ import (
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /api/vendors [post]
+// maskProviderCredential 抹掉 AccessKey/SecretKey 再返回（列表/详情本来会明文吐出来）。
+func maskProviderCredential(p *model.CloudProvider) *model.CloudProvider {
+	if p == nil {
+		return nil
+	}
+	p.HasCredential = p.AccessKey != "" || p.SecretKey != ""
+	p.AccessKey = ""
+	p.SecretKey = ""
+	return p
+}
 func CreateCloudProviderHandler(c *gin.Context, svc *service.CloudProviderService) {
 	var req model.CloudProvider
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -31,7 +41,7 @@ func CreateCloudProviderHandler(c *gin.Context, svc *service.CloudProviderServic
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, req)
+	types.Success(c, maskProviderCredential(&req))
 }
 
 // ListCloudProvidersHandler 获取云厂商列表
@@ -83,6 +93,9 @@ func ListCloudProvidersHandler(c *gin.Context, svc *service.CloudProviderService
 		return
 	}
 
+	for i := range providers {
+		maskProviderCredential(&providers[i])
+	}
 	types.PageSuccess(c, total, providers)
 }
 
@@ -110,7 +123,7 @@ func GetCloudProviderHandler(c *gin.Context, svc *service.CloudProviderService) 
 		types.Error(c, http.StatusNotFound, "cloud provider not found")
 		return
 	}
-	types.Success(c, provider)
+	types.Success(c, maskProviderCredential(provider))
 }
 
 // UpdateCloudProviderHandler 更新云厂商
@@ -180,7 +193,7 @@ func UpdateCloudProviderHandler(c *gin.Context, svc *service.CloudProviderServic
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, existingProvider)
+	types.Success(c, maskProviderCredential(existingProvider))
 }
 
 // DeleteCloudProviderHandler 删除云厂商
