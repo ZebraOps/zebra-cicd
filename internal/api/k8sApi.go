@@ -322,6 +322,35 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 			})
 
 			// 获取Pod列表
+			// 工作负载视角：按 Deployment/StatefulSet/DaemonSet 汇总副本 + 指标
+			clusters.GET("/:id/workloads", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListWorkloads(uint(id), c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+
+			// 某个工作负载下的 Pod（kind 传 Deployment/StatefulSet/DaemonSet）
+			clusters.GET("/:id/workloads/:kind/:name/pods", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListWorkloadPods(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
 			clusters.GET("/:id/pods", func(c *gin.Context) {
 				ListPodsHandler(c, svc)
 			})

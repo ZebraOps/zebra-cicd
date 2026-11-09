@@ -1,0 +1,461 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/ZebraOps/ZebraCICD/internal/core"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+)
+
+// 工作负载视角（P0）
+//
+// 集群页原来只有一个 Pod 列表，看不出「这个服务到底好不好」。
+// 这里按 Deployment/StatefulSet/DaemonSet 汇总，把副本、异常、资源用量放一行，
+// 第一屏就能判断该点进哪个服务。
+
+// WorkloadSummary 一个工作负载的状态摘要
+type WorkloadSummary struct {
+	Name       string   `json:"name"`
+	Kind       string   `json:"kind"`
+	Namespace  string   `json:"namespace"`
+	Ready      int32    `json:"ready"`
+	Desired    int32    `json:"desired"`
+	Available  int32    `json:"available"`
+	Updated    int32    `json:"updated"`
+	Images     []string `json:"images"`
+	Status     string   `json:"status"`
+	Issues     []string `json:"issues"`
+	AgeSeconds int64    `json:"age_seconds"`
+
+	// 指标：没有 metrics-server 时保持 nil，前端显示「未采集」而不是 0
+	CPUMilli      *int64   `json:"cpu_milli,omitempty"`
+	MemBytes      *int64   `json:"mem_bytes,omitempty"`
+	CPULimitMilli *int64   `json:"cpu_limit_milli,omitempty"`
+	MemLimitBytes *int64   `json:"mem_limit_bytes,omitempty"`
+	CPUPercent    *float64 `json:"cpu_percent,omitempty"`
+	MemPercent    *float64 `json:"mem_percent,omitempty"`
+}
+
+// PodDetail Pod 粒度信息（比 types.PodInfo 多了重启次数、退出码、容器列表）
+type PodDetail struct {
+	Name       string            `json:"name"`
+	Namespace  string            `json:"namespace"`
+	Status     string            `json:"status"`
+	NodeName   string            `json:"node_name"`
+	PodIP      string            `json:"pod_ip"`
+	Restarts   int32             `json:"restarts"`
+	Ready      bool              `json:"ready"`
+	StartTime  *time.Time        `json:"start_time,omitempty"`
+	Containers []ContainerDetail `json:"containers"`
+	CPUMilli   *int64            `json:"cpu_milli,omitempty"`
+	MemBytes   *int64            `json:"mem_bytes,omitempty"`
+	AgeSeconds int64             `json:"age_seconds"`
+}
+
+// ContainerDetail 容器状态
+type ContainerDetail struct {
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	Ready        bool   `json:"ready"`
+	Restarts     int32  `json:"restarts"`
+	State        string `json:"state"`  // running / waiting / terminated
+	Reason       string `json:"reason"` // CrashLoopBackOff / ImagePullBackOff …
+	LastExitCode *int32 `json:"last_exit_code,omitempty"`
+	LastReason   string `json:"last_reason,omitempty"`
+}
+
+type podUsage struct {
+	cpuMilli int64
+	memBytes int64
+}
+
+// ListWorkloads 汇总某命名空间（namespace 为空表示全部）的工作负载
+func (s *K8SService) ListWorkloads(clusterID uint, namespace string) ([]WorkloadSummary, error) {
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	clientset, err := s.createK8sClient(cluster)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	usage := s.podUsageMap(clusterID, namespace)
+	now := time.Now()
+
+	var out []WorkloadSummary
+
+	deps, err := clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range deps.Items {
+		containers := d.Spec.Template.Spec.Containers
+		w := WorkloadSummary{
+			Name: d.Name, Kind: "Deployment", Namespace: d.Namespace,
+			Desired:       derefInt32(d.Spec.Replicas),
+			Ready:         d.Status.ReadyReplicas,
+			Available:     d.Status.AvailableReplicas,
+			Updated:       d.Status.UpdatedReplicas,
+			AgeSeconds:    int64(now.Sub(d.CreationTimestamp.Time).Seconds()),
+			Images:        containerImages(containers),
+			CPULimitMilli: containersCPULimit(containers),
+			MemLimitBytes: containersMemLimit(containers),
+		}
+		w.Status, w.Issues = workloadHealth(w)
+		out = append(out, w)
+	}
+
+	sts, err := clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range sts.Items {
+		containers := d.Spec.Template.Spec.Containers
+		w := WorkloadSummary{
+			Name: d.Name, Kind: "StatefulSet", Namespace: d.Namespace,
+			Desired:       derefInt32(d.Spec.Replicas),
+			Ready:         d.Status.ReadyReplicas,
+			Available:     d.Status.CurrentReplicas,
+			Updated:       d.Status.UpdatedReplicas,
+			AgeSeconds:    int64(now.Sub(d.CreationTimestamp.Time).Seconds()),
+			Images:        containerImages(containers),
+			CPULimitMilli: containersCPULimit(containers),
+			MemLimitBytes: containersMemLimit(containers),
+		}
+		w.Status, w.Issues = workloadHealth(w)
+		out = append(out, w)
+	}
+
+	ds, err := clientset.AppsV1().DaemonSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range ds.Items {
+		containers := d.Spec.Template.Spec.Containers
+		w := WorkloadSummary{
+			Name: d.Name, Kind: "DaemonSet", Namespace: d.Namespace,
+			Desired:       d.Status.DesiredNumberScheduled,
+			Ready:         d.Status.NumberReady,
+			Available:     d.Status.NumberAvailable,
+			Updated:       d.Status.UpdatedNumberScheduled,
+			AgeSeconds:    int64(now.Sub(d.CreationTimestamp.Time).Seconds()),
+			Images:        containerImages(containers),
+			CPULimitMilli: containersCPULimit(containers),
+			MemLimitBytes: containersMemLimit(containers),
+		}
+		w.Status, w.Issues = workloadHealth(w)
+		out = append(out, w)
+	}
+
+	// Pod 名以「工作负载名-」开头（Deployment→RS→Pod、STS、DS 都成立），
+	// 用它把 Pod 指标汇总到工作负载，省掉一次额外查询。
+	for i := range out {
+		var cpu, mem int64
+		var has bool
+		prefix := out[i].Name + "-"
+		for podName, u := range usage {
+			if strings.HasPrefix(podName, prefix) {
+				cpu += u.cpuMilli
+				mem += u.memBytes
+				has = true
+			}
+		}
+		if !has {
+			continue
+		}
+		c, m := cpu, mem
+		out[i].CPUMilli, out[i].MemBytes = &c, &m
+		if out[i].CPULimitMilli != nil && *out[i].CPULimitMilli > 0 {
+			p := float64(cpu) / float64(*out[i].CPULimitMilli) * 100
+			out[i].CPUPercent = &p
+		}
+		if out[i].MemLimitBytes != nil && *out[i].MemLimitBytes > 0 {
+			p := float64(mem) / float64(*out[i].MemLimitBytes) * 100
+			out[i].MemPercent = &p
+		}
+	}
+	return out, nil
+}
+
+// ListWorkloadPods 某工作负载下的 Pod（kind/name 为空则列出全部）
+func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name string) ([]PodDetail, error) {
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	clientset, err := s.createK8sClient(cluster)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	usage := s.podUsageMap(clusterID, namespace)
+	now := time.Now()
+
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+
+	var out []PodDetail
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		ownerKind, ownerName := podOwner(pod)
+		if name != "" {
+			// Deployment 的 Pod owner 是 ReplicaSet（zebra-demo-5f54bd4757），其余同名
+			matched := ownerName == name || strings.HasPrefix(ownerName, name+"-")
+			if !matched {
+				continue
+			}
+			if kind != "" && kind != "Deployment" && ownerKind != kind {
+				continue
+			}
+		}
+
+		ready := len(pod.Status.ContainerStatuses) > 0
+		for _, cs := range pod.Status.ContainerStatuses {
+			if !cs.Ready {
+				ready = false
+			}
+		}
+		pd := PodDetail{
+			Name: pod.Name, Namespace: pod.Namespace, Status: getPodDetailedStatus(pod),
+			NodeName: pod.Spec.NodeName, PodIP: pod.Status.PodIP, Ready: ready,
+			AgeSeconds: int64(now.Sub(pod.CreationTimestamp.Time).Seconds()),
+		}
+		if pod.Status.StartTime != nil {
+			t := pod.Status.StartTime.Time
+			pd.StartTime = &t
+		}
+		for _, cs := range pod.Status.ContainerStatuses {
+			cd := ContainerDetail{Name: cs.Name, Image: cs.Image, Ready: cs.Ready, Restarts: cs.RestartCount}
+			switch {
+			case cs.State.Running != nil:
+				cd.State = "running"
+			case cs.State.Waiting != nil:
+				cd.State, cd.Reason = "waiting", cs.State.Waiting.Reason
+			case cs.State.Terminated != nil:
+				cd.State, cd.Reason = "terminated", cs.State.Terminated.Reason
+			}
+			if cs.LastTerminationState.Terminated != nil {
+				code := cs.LastTerminationState.Terminated.ExitCode
+				cd.LastExitCode = &code
+				cd.LastReason = cs.LastTerminationState.Terminated.Reason
+			}
+			pd.Restarts += cs.RestartCount
+			pd.Containers = append(pd.Containers, cd)
+		}
+		if u, ok := usage[pod.Name]; ok {
+			c, m := u.cpuMilli, u.memBytes
+			pd.CPUMilli, pd.MemBytes = &c, &m
+		}
+		out = append(out, pd)
+	}
+	return out, nil
+}
+
+// podUsageMap 读 metrics.k8s.io；没有 metrics-server 时返回空 map（不当作错误）
+func (s *K8SService) podUsageMap(clusterID uint, namespace string) map[string]podUsage {
+	res := map[string]podUsage{}
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return res
+	}
+	cfg, err := core.NewRestConfigFromClusterConfig(cluster.ApiServer, cluster.CaCert,
+		cluster.ClientCert, cluster.ClientKey, cluster.Token, cluster.SkipVerify)
+	if err != nil {
+		return res
+	}
+	cfg.Timeout = 5 * time.Second
+
+	path := "/apis/metrics.k8s.io/v1beta1/pods"
+	if namespace != "" {
+		path = fmt.Sprintf("/apis/metrics.k8s.io/v1beta1/namespaces/%s/pods", namespace)
+	}
+	body, err := restGET(cfg, path)
+	if err != nil {
+		return res
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Containers []struct {
+				Usage struct {
+					CPU    string `json:"cpu"`
+					Memory string `json:"memory"`
+				} `json:"usage"`
+			} `json:"containers"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return res
+	}
+	for _, item := range list.Items {
+		var u podUsage
+		for _, c := range item.Containers {
+			u.cpuMilli += parseCPUQuantity(c.Usage.CPU)
+			u.memBytes += parseMemQuantity(c.Usage.Memory)
+		}
+		res[item.Metadata.Name] = u
+	}
+	return res
+}
+
+// restGET 用集群凭据直接打 API Server（metrics.k8s.io 不是 typed client 的一部分）
+func restGET(cfg *rest.Config, path string) ([]byte, error) {
+	client, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimSuffix(cfg.Host, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("metrics API %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
+}
+
+// parseCPUQuantity 把 "12m" / "250000000n" / "1" 转成毫核
+func parseCPUQuantity(s string) int64 {
+	if s == "" {
+		return 0
+	}
+	mult := int64(1)
+	num := s
+	switch {
+	case strings.HasSuffix(s, "n"):
+		mult, num = 1, strings.TrimSuffix(s, "n")
+		if v, err := parseInt(num); err == nil {
+			return v / 1_000_000
+		}
+		return 0
+	case strings.HasSuffix(s, "u"):
+		mult, num = 1, strings.TrimSuffix(s, "u")
+		if v, err := parseInt(num); err == nil {
+			return v / 1_000
+		}
+		return 0
+	case strings.HasSuffix(s, "m"):
+		mult, num = 1, strings.TrimSuffix(s, "m")
+	}
+	v, err := parseInt(num)
+	if err != nil {
+		return 0
+	}
+	return v * mult
+}
+
+// parseMemQuantity 把 "16Mi" / "128974848" / "1Gi" 转成字节
+func parseMemQuantity(s string) int64 {
+	if s == "" {
+		return 0
+	}
+	units := []struct {
+		suffix string
+		mult   int64
+	}{
+		{"Ki", 1024}, {"Mi", 1024 * 1024}, {"Gi", 1024 * 1024 * 1024}, {"Ti", 1024 * 1024 * 1024 * 1024},
+		{"k", 1000}, {"M", 1000 * 1000}, {"G", 1000 * 1000 * 1000},
+	}
+	for _, u := range units {
+		if strings.HasSuffix(s, u.suffix) {
+			if v, err := parseInt(strings.TrimSuffix(s, u.suffix)); err == nil {
+				return v * u.mult
+			}
+			return 0
+		}
+	}
+	if v, err := parseInt(s); err == nil {
+		return v
+	}
+	return 0
+}
+
+func parseInt(s string) (int64, error) {
+	var v int64
+	_, err := fmt.Sscanf(s, "%d", &v)
+	return v, err
+}
+
+func derefInt32(p *int32) int32 {
+	if p == nil {
+		return 1
+	}
+	return *p
+}
+
+func podOwner(pod *corev1.Pod) (string, string) {
+	refs := pod.GetOwnerReferences()
+	if len(refs) == 0 {
+		return "", ""
+	}
+	return refs[0].Kind, refs[0].Name
+}
+
+func containerImages(cs []corev1.Container) []string {
+	out := make([]string, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, c.Image)
+	}
+	return out
+}
+
+// containersCPULimit / containersMemLimit：取主容器（第一个）的 limit，够用且不误导
+func containersCPULimit(cs []corev1.Container) *int64 {
+	if len(cs) == 0 {
+		return nil
+	}
+	if q, ok := cs[0].Resources.Limits[corev1.ResourceCPU]; ok {
+		v := q.MilliValue()
+		return &v
+	}
+	return nil
+}
+
+func containersMemLimit(cs []corev1.Container) *int64 {
+	if len(cs) == 0 {
+		return nil
+	}
+	if q, ok := cs[0].Resources.Limits[corev1.ResourceMemory]; ok {
+		v := q.Value()
+		return &v
+	}
+	return nil
+}
+
+// workloadHealth 生成状态与异常摘要（前端与小马共用同一套判定）
+func workloadHealth(w WorkloadSummary) (string, []string) {
+	var issues []string
+	if w.Desired > 0 && w.Ready < w.Desired {
+		issues = append(issues, fmt.Sprintf("就绪 %d/%d", w.Ready, w.Desired))
+	}
+	if w.Desired > 0 && w.Ready == 0 {
+		return "Down", issues
+	}
+	if len(issues) > 0 {
+		return "Degraded", issues
+	}
+	return "Healthy", issues
+}
