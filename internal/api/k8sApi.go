@@ -337,6 +337,57 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, list)
 			})
 
+			// 容器内执行命令（非交互，一次一条）
+			clusters.POST("/:id/pods/:pod/exec", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				var req struct {
+					Container string `json:"container"`
+					Command   string `json:"command"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					types.Error(c, http.StatusBadRequest, err.Error())
+					return
+				}
+				res, err := svc.ExecPod(uint(id), c.Query("namespace"), c.Param("pod"), req.Container, req.Command)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, res)
+			})
+
+			// 工作负载滚动重启（Deployment/StatefulSet/DaemonSet）
+			clusters.POST("/:id/workloads/:kind/:name/restart", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				msg, err := svc.RestartWorkload(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, map[string]interface{}{"message": msg})
+			})
+			// 诊断上下文包：服务端组装现场（工作负载/Pod/事件/日志尾），小马直接消费
+			clusters.GET("/:id/diagnose-context", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				ctx, err := svc.BuildDiagnosisContext(uint(id), c.Query("namespace"), c.Query("workload"), c.Query("kind"), c.Query("pod"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, ctx)
+			})
 			// Pod 事件
 			clusters.GET("/:id/pods/:pod/events", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
