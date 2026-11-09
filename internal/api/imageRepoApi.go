@@ -21,6 +21,15 @@ import (
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Router /api/image-registries [post]
+// maskRepoCredential 抹掉密码再返回（列表/详情本来会明文吐出来）。
+func maskRepoCredential(r *model.ImageRepository) *model.ImageRepository {
+	if r == nil {
+		return nil
+	}
+	r.HasCredential = r.Password != ""
+	r.Password = ""
+	return r
+}
 func CreateImageRepositoryHandler(c *gin.Context, svc *service.ImageRepositoryService) {
 	var req model.ImageRepository
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -31,7 +40,7 @@ func CreateImageRepositoryHandler(c *gin.Context, svc *service.ImageRepositorySe
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, req)
+	types.Success(c, maskRepoCredential(&req))
 }
 
 // GetImageRepositoryHandler 根据ID获取镜像仓库
@@ -57,7 +66,7 @@ func GetImageRepositoryHandler(c *gin.Context, svc *service.ImageRepositoryServi
 		types.Error(c, http.StatusNotFound, "repository not found")
 		return
 	}
-	types.Success(c, repository)
+	types.Success(c, maskRepoCredential(repository))
 }
 
 // ListImageRepositoriesHandler 获取镜像仓库列表处理函数
@@ -107,6 +116,9 @@ func ListImageRepositoriesHandler(c *gin.Context, svc *service.ImageRepositorySe
 	}
 
 	// 返回分页结果
+	for i := range repositories {
+		maskRepoCredential(&repositories[i])
+	}
 	types.PageSuccess(c, total, repositories)
 }
 
@@ -136,11 +148,17 @@ func UpdateImageRepositoryHandler(c *gin.Context, svc *service.ImageRepositorySe
 		return
 	}
 	req.ID = uint(id)
+	// 接口不再回显密码，编辑时输入框必然是空的：留空表示沿用原密码，否则会把已配的密码清掉
+	if req.Password == "" {
+		if cur, err := svc.GetRepositoryByID(uint(id)); err == nil && cur != nil {
+			req.Password = cur.Password
+		}
+	}
 	if err := svc.UpdateRepository(&req); err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, req)
+	types.Success(c, maskRepoCredential(&req))
 }
 
 // DeleteImageRepositoryHandler 删除镜像仓库
