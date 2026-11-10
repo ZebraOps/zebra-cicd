@@ -89,8 +89,9 @@ func (s *ServerService) ContainerTerminal(ctx context.Context, serverID uint, co
 	return s.SSHTerminal(ctx, serverID, cmd, stdin, stdout, sizer)
 }
 
-// ContainerLogs 取容器日志（docker logs --tail）
-func (s *ServerService) ContainerLogs(serverID uint, containerID string, tail int) (string, error) {
+// ContainerLogs 取容器日志。
+// since>0 时只取该时间点之后的增量（跟随最新用），此时忽略 tail。
+func (s *ServerService) ContainerLogs(serverID uint, containerID string, tail int, since int64) (string, error) {
 	server, err := s.GetServerByID(serverID)
 	if err != nil {
 		return "", err
@@ -113,7 +114,13 @@ func (s *ServerService) ContainerLogs(serverID uint, containerID string, tail in
 	}
 	defer session.Close()
 
-	out, err := session.CombinedOutput(fmt.Sprintf("docker logs --tail %d %s 2>&1", tail, shellQuote(containerID)))
+	var cmd string
+	if since > 0 {
+		cmd = fmt.Sprintf("docker logs --since %d %s 2>&1", since, shellQuote(containerID))
+	} else {
+		cmd = fmt.Sprintf("docker logs --tail %d %s 2>&1", tail, shellQuote(containerID))
+	}
+	out, err := session.CombinedOutput(cmd)
 	if err != nil && len(out) == 0 {
 		return "", err
 	}

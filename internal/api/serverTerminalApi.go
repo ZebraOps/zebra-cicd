@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/service"
 	"github.com/ZebraOps/ZebraCICD/internal/types"
@@ -68,12 +69,15 @@ func ContainerLogsHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 	tail, _ := strconv.Atoi(c.DefaultQuery("tail", "500"))
-	text, err := svc.ContainerLogs(uint(id), c.Param("cid"), tail)
+	since, _ := strconv.ParseInt(c.DefaultQuery("since", "0"), 10, 64)
+	// 先记时间再拉：返回给前端的 since 用于下一次增量拉取，避免漏掉这期间的日志
+	now := time.Now().Unix()
+	text, err := svc.ContainerLogs(uint(id), c.Param("cid"), tail, since)
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, map[string]interface{}{"content": text})
+	types.Success(c, map[string]interface{}{"content": text, "since": now})
 }
 
 // NodeDownloadHandler / NodeUploadHandler：节点文件下载/上传
