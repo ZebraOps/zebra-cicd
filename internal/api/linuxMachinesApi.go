@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"github.com/ZebraOps/ZebraCICD/internal/service" // 添加此行
@@ -326,9 +327,63 @@ func RegisterServerRoutes(r *gin.Engine, svc *service.ServerService) {
 		g.GET("/:id/download", func(c *gin.Context) { NodeDownloadHandler(c, svc) })
 		g.POST("/:id/upload", func(c *gin.Context) { NodeUploadHandler(c, svc) })
 		// 容器日志
+		// 主机指标（SSH 采集）
+		g.GET("/:id/metrics", func(c *gin.Context) { HostMetricsHandler(c, svc) })
+
+		// 容器启停重启
+		g.POST("/:id/containers/:cid/:action", func(c *gin.Context) { ContainerActionHandler(c, svc) })
+
+		// 批量命令
+		g.POST("/batch-command", func(c *gin.Context) { BatchCommandHandler(c, svc) })
+
 		g.GET("/:id/containers/:cid/logs", func(c *gin.Context) { ContainerLogsHandler(c, svc) })
 		g.GET("/:id/containers", func(c *gin.Context) {
 			ListContainersHandler(c, svc)
 		})
 	}
+}
+
+// HostMetricsHandler 主机指标
+func HostMetricsHandler(c *gin.Context, svc *service.ServerService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	m, err := svc.HostMetrics(uint(id))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, m)
+}
+
+// ContainerActionHandler 容器 start/stop/restart
+func ContainerActionHandler(c *gin.Context, svc *service.ServerService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	out, err := svc.ContainerAction(uint(id), c.Param("cid"), c.Param("action"))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, map[string]string{"output": out})
+}
+
+// BatchCommandHandler 一批机器执行同一条命令
+func BatchCommandHandler(c *gin.Context, svc *service.ServerService) {
+	var req struct {
+		ServerIDs []uint `json:"server_ids" binding:"required"`
+		Command   string `json:"command" binding:"required"`
+		TimeoutS  int    `json:"timeout_s"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		types.Error(c, http.StatusBadRequest, "参数错误: "+err.Error())
+		return
+	}
+	timeout := time.Duration(req.TimeoutS) * time.Second
+	types.Success(c, svc.BatchCommand(req.ServerIDs, req.Command, timeout))
 }
