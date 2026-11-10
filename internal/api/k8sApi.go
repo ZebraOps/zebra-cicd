@@ -451,12 +451,14 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					types.Error(c, http.StatusBadRequest, "invalid id format")
 					return
 				}
-				list, err := svc.ListWorkloadPods(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"))
+				page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+				size, _ := strconv.Atoi(c.DefaultQuery("size", "10"))
+				list, total, err := svc.ListWorkloadPods(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"), c.Query("keyword"), page, size)
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return
 				}
-				types.Success(c, list)
+				types.PageSuccess(c, total, list)
 			})
 			clusters.GET("/:id/pods", func(c *gin.Context) {
 				ListPodsHandler(c, svc)

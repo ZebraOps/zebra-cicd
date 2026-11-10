@@ -55,7 +55,7 @@ func (s *K8SService) BuildDiagnosisContext(clusterID uint, namespace, workload, 
 	}
 
 	// Pod 明细
-	pods, err := s.ListWorkloadPods(clusterID, namespace, kind, workload)
+	pods, _, err := s.ListWorkloadPods(clusterID, namespace, kind, workload, "", 1, 200)
 	if err != nil {
 		return nil, err
 	}

@@ -187,14 +187,14 @@ func (s *K8SService) ListWorkloads(clusterID uint, namespace string) ([]Workload
 }
 
 // ListWorkloadPods 某工作负载下的 Pod（kind/name 为空则列出全部）
-func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name string) ([]PodDetail, error) {
+func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name, keyword string, page, size int) ([]PodDetail, int64, error) {
 	cluster, err := s.clusterRepo.GetByID(clusterID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	clientset, err := s.createK8sClient(cluster)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	ctx := context.Background()
 	usage := s.podUsageMap(clusterID, namespace)
@@ -202,7 +202,7 @@ func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name stri
 
 	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	var out []PodDetail
@@ -259,7 +259,34 @@ func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name stri
 		}
 		out = append(out, pd)
 	}
-	return out, nil
+
+	// 关键字过滤（Pod 名 or IP）与分页都放服务端：真实环境一个服务几十上百个 Pod，
+	// 前端全量拉下来既慢又占内存。
+	if kw := strings.ToLower(strings.TrimSpace(keyword)); kw != "" {
+		filtered := make([]PodDetail, 0, len(out))
+		for _, p := range out {
+			if strings.Contains(strings.ToLower(p.Name), kw) || strings.Contains(strings.ToLower(p.PodIP), kw) {
+				filtered = append(filtered, p)
+			}
+		}
+		out = filtered
+	}
+	total := int64(len(out))
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 {
+		size = 10
+	}
+	start := (page - 1) * size
+	if start > len(out) {
+		start = len(out)
+	}
+	end := start + size
+	if end > len(out) {
+		end = len(out)
+	}
+	return out[start:end], total, nil
 }
 
 // podUsageMap 读 metrics.k8s.io；没有 metrics-server 时返回空 map（不当作错误）
