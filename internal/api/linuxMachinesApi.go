@@ -322,6 +322,9 @@ func RegisterServerRoutes(r *gin.Engine, svc *service.ServerService) {
 		// 容器终端（docker exec -it）
 		g.GET("/:id/containers/:cid/terminal", func(c *gin.Context) { ContainerTerminalHandler(c, svc) })
 
+		// 节点文件下载/上传（container 非空时作用于容器内）
+		g.GET("/:id/download", func(c *gin.Context) { NodeDownloadHandler(c, svc) })
+		g.POST("/:id/upload", func(c *gin.Context) { NodeUploadHandler(c, svc) })
 		// 容器日志
 		g.GET("/:id/containers/:cid/logs", func(c *gin.Context) { ContainerLogsHandler(c, svc) })
 		g.GET("/:id/containers", func(c *gin.Context) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"strconv"
 
@@ -73,4 +74,50 @@ func ContainerLogsHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 	types.Success(c, map[string]interface{}{"content": text})
+}
+
+// NodeDownloadHandler / NodeUploadHandler：节点文件下载/上传
+func NodeDownloadHandler(c *gin.Context, svc *service.ServerService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	data, name, err := svc.DownloadPath(uint(id), c.Query("path"), c.Query("container"))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.Header("Content-Disposition", "attachment; filename=\""+name+"\"")
+	c.Data(http.StatusOK, "application/x-tar", data)
+}
+
+func NodeUploadHandler(c *gin.Context, svc *service.ServerService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "缺少 file 字段")
+		return
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, 50<<20))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	tarBytes, err := service.TarSingleFile(header.Filename, content)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	msg, err := svc.UploadPath(uint(id), c.DefaultQuery("dir", "/tmp"), c.Query("container"), tarBytes)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, map[string]interface{}{"message": msg, "filename": header.Filename, "size": len(content)})
 }
