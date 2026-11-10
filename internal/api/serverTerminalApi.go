@@ -29,6 +29,9 @@ func NodeTerminalHandler(c *gin.Context, svc *service.ServerService) {
 	}
 	defer conn.Close()
 
+	// 审计在升级成功之后写：连不上不算「执行了操作」
+	audit(c, service.ActionNodeTerminal, "node", strconv.Itoa(id), "打开 SSH 交互终端", "success", 0, uint(id), "")
+
 	term := &wsTerminal{conn: conn, resize: make(chan remotecommand.TerminalSize, 8)}
 	done := make(chan struct{})
 	go func() {
@@ -50,6 +53,9 @@ func ContainerTerminalHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 	defer conn.Close()
+
+	audit(c, service.ActionContainerTerminal, "container", c.Param("cid"),
+		"进入容器终端", "success", 0, uint(id), "")
 
 	term := &wsTerminal{conn: conn, resize: make(chan remotecommand.TerminalSize, 8)}
 	done := make(chan struct{})
@@ -88,6 +94,12 @@ func NodeDownloadHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 	data, name, err := svc.DownloadPath(uint(id), c.Query("path"), c.Query("container"))
+	result := "success"
+	if err != nil {
+		result = "failed"
+	}
+	audit(c, service.ActionNodeDownload, "node", strconv.Itoa(id),
+		"下载 "+c.Query("path"), result, 0, uint(id), "")
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return

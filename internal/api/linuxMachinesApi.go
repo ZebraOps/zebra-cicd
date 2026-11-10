@@ -366,6 +366,13 @@ func ContainerActionHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 	out, err := svc.ContainerAction(uint(id), c.Param("cid"), c.Param("action"))
+	result := "success"
+	detail := c.Param("action") + " " + c.Param("cid")
+	if err != nil {
+		result = "failed"
+		detail += " | " + err.Error()
+	}
+	audit(c, service.ActionContainerAction, "container", c.Param("cid"), detail, result, 0, uint(id), "")
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -385,5 +392,14 @@ func BatchCommandHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 	timeout := time.Duration(req.TimeoutS) * time.Second
+	ids := ""
+	for i, sid := range req.ServerIDs {
+		if i > 0 {
+			ids += ","
+		}
+		ids += strconv.Itoa(int(sid))
+	}
+	audit(c, service.ActionBatchCommand, "node", ids,
+		"批量执行（"+strconv.Itoa(len(req.ServerIDs))+" 台）: "+req.Command, "success", 0, 0, "")
 	types.Success(c, svc.BatchCommand(req.ServerIDs, req.Command, timeout))
 }

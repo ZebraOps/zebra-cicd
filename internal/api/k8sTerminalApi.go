@@ -80,6 +80,10 @@ func TerminalHandler(c *gin.Context, svc *service.K8SService) {
 	}
 	defer conn.Close()
 
+	audit(c, service.ActionPodTerminal, "pod", c.Param("pod"),
+		"打开容器终端 "+c.Query("namespace")+"/"+c.Param("pod")+" 容器="+c.Query("container"),
+		"success", uint(id), 0, c.Query("namespace"))
+
 	term := &wsTerminal{conn: conn, resize: make(chan remotecommand.TerminalSize, 8)}
 	done := make(chan struct{})
 	go func() {

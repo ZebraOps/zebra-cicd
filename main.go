@@ -149,6 +149,7 @@ func main() {
 		&model.GitServer{},
 		&model.Language{},
 		&model.DeployTaskEvent{}, // 状态迁移时间线
+		&model.AuditLog{},        // 高危操作审计
 	); err != nil {
 		log.S().Fatalf("auto migrate failed: %v", err)
 	}
@@ -250,6 +251,9 @@ func main() {
 	gitServerSvc := service.NewGitServerService(db)
 
 	// 注册路由
+	auditSvc := service.NewAuditService(db)
+	api.SetAuditService(auditSvc)
+	api.RegisterAuditRoutes(r, auditSvc)
 	api.RegisterK8SRoutes(r, k8sSvc)
 	api.RegisterServerRoutes(r, serverSvc)
 	api.RegisterContainerRoutes(r, serverSvc)

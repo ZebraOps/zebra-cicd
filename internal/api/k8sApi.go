@@ -424,6 +424,12 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					return
 				}
 				msg, err := svc.RestartWorkload(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"))
+				result := "success"
+				if err != nil {
+					result = "failed"
+				}
+				audit(c, service.ActionWorkloadRestart, "workload", c.Param("kind")+"/"+c.Param("name"),
+					"重启工作负载 "+c.Query("namespace")+"/"+c.Param("name"), result, uint(id), 0, c.Query("namespace"))
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return
