@@ -573,3 +573,33 @@ func RegisterDeployRoutes(r *gin.Engine, svc *service.DeployService) {
 		})
 	}
 }
+
+// RegisterDeployStatsRoutes 发布统计（首页用）
+func RegisterDeployStatsRoutes(r *gin.Engine, svc *service.DeployStatService) {
+	g := r.Group("/api/stats")
+	{
+		g.GET("/deploys", func(c *gin.Context) {
+			days, _ := strconv.Atoi(c.DefaultQuery("days", "7"))
+			operator := c.Query("operator")
+			// operator=me 时取当前登录人
+			if operator == "me" {
+				operator = currentUserName(c)
+			}
+			st, err := svc.Stats(days, operator)
+			if err != nil {
+				types.Error(c, http.StatusInternalServerError, err.Error())
+				return
+			}
+			types.Success(c, st)
+		})
+		g.GET("/deploys/by-operator", func(c *gin.Context) {
+			days, _ := strconv.Atoi(c.DefaultQuery("days", "7"))
+			list, err := svc.ByOperator(days)
+			if err != nil {
+				types.Error(c, http.StatusInternalServerError, err.Error())
+				return
+			}
+			types.Success(c, list)
+		})
+	}
+}

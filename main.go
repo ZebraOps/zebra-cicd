@@ -222,6 +222,7 @@ func main() {
 
 	// API routes
 	api.RegisterDeployRoutes(r, deploySvc)
+	api.RegisterDeployStatsRoutes(r, service.NewDeployStatService(db))
 	api.RegisterRepoRoutes(r, repoSvc, buildTemplateSvc)
 	api.RegisterTemplateRoutes(r, buildTemplateSvc)
 
