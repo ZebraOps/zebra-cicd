@@ -63,10 +63,23 @@ func requestHasToken(req *http.Request) bool {
 // looksLikeAPIJSON 判断响应像不像平台 API 自己吐的 JSON。
 // GitLab/GitHub/Gitee 的 401 都是 JSON（带 message/error）；前置 nginx/WAF 拒绝时是 HTML。
 func looksLikeAPIJSON(contentType string, body []byte) bool {
-	if strings.Contains(strings.ToLower(contentType), "json") {
+	ct := strings.ToLower(contentType)
+	if strings.Contains(ct, "json") {
 		return true
 	}
+	// 明确是 HTML 才算「被网关/WAF 挡了」。
+	// 空响应体 + 无 content-type 的 401 是常见的「令牌不对」，不能判成网关拦截，
+	// 否则真正的令牌问题会被误导成「去查 IP 白名单/VPN」。
+	if strings.Contains(ct, "html") || strings.Contains(ct, "xml") {
+		return false
+	}
 	t := strings.TrimSpace(string(body))
+	if t == "" {
+		return true
+	}
+	if strings.HasPrefix(t, "<") {
+		return false
+	}
 	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")
 }
 
