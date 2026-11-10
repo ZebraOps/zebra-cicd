@@ -337,6 +337,14 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, list)
 			})
 
+			// 交互式终端（WebSocket + TTY）
+			clusters.GET("/:id/pods/:pod/terminal", func(c *gin.Context) { TerminalHandler(c, svc) })
+
+			// 下载容器内文件/目录（tar 流）
+			clusters.GET("/:id/pods/:pod/download", func(c *gin.Context) { DownloadHandler(c, svc) })
+
+			// 上传文件到容器
+			clusters.POST("/:id/pods/:pod/upload", func(c *gin.Context) { UploadHandler(c, svc) })
 			// 容器内执行命令（非交互，一次一条）
 			clusters.POST("/:id/pods/:pod/exec", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
