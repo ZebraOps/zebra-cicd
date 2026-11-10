@@ -19,6 +19,8 @@ type DiagnosisContext struct {
 	Namespace    string           `json:"namespace"`
 	Workload     *WorkloadSummary `json:"workload,omitempty"`
 	Pods         []PodDetail      `json:"pods,omitempty"`
+	TotalPods    int              `json:"total_pods"`
+	ProblemPods  int              `json:"problem_pods"`
 	Events       []PodEvent       `json:"events,omitempty"`
 	LogTail      string           `json:"log_tail,omitempty"`
 	LogPrevious  bool             `json:"log_previous"`
@@ -54,11 +56,31 @@ func (s *K8SService) BuildDiagnosisContext(clusterID uint, namespace, workload, 
 		}
 	}
 
-	// Pod 明细
-	pods, _, err := s.ListWorkloadPods(clusterID, namespace, kind, workload, "", 1, 200)
+	// Pod 明细：先取全量（上限 1000），再挑「有问题的」喂给模型。
+	// 真实环境一个服务几十上百个 Pod，按页截断前 N 个会把真正出问题的挡在外面。
+	allPods, allTotal, err := s.ListWorkloadPods(clusterID, namespace, kind, workload, "", 1, 1000)
 	if err != nil {
 		return nil, err
 	}
+	ctx.TotalPods = int(allTotal)
+
+	problem, healthy := splitPodsByHealth(allPods)
+	ctx.ProblemPods = len(problem)
+
+	picked := make([]PodDetail, 0, 12)
+	picked = append(picked, problem...)
+	if len(picked) > 10 {
+		picked = picked[:10]
+	}
+	if len(picked) < 12 {
+		for _, p := range healthy {
+			if len(picked) >= 12 {
+				break
+			}
+			picked = append(picked, p)
+		}
+	}
+	pods := picked
 	ctx.Pods = pods
 
 	target := pod
@@ -125,6 +147,9 @@ func renderDiagnosisSummary(c *DiagnosisContext, pod string) string {
 	} else if c.Namespace != "" {
 		fmt.Fprintf(&b, "命名空间：%s\n", c.Namespace)
 	}
+	if c.TotalPods > 0 {
+		fmt.Fprintf(&b, "Pod 总数：%d，其中异常 %d 个\n", c.TotalPods, c.ProblemPods)
+	}
 	if pod != "" {
 		fmt.Fprintf(&b, "Pod：%s\n", pod)
 	}
@@ -149,3 +174,25 @@ func renderDiagnosisSummary(c *DiagnosisContext, pod string) string {
 }
 
 var _ = context.Background
+
+// splitPodsByHealth 把 Pod 分成「有问题」和「正常」两组。
+// 判定：未就绪 / 有重启 / 容器非 running / 有过退出码 → 有问题。
+func splitPodsByHealth(pods []PodDetail) (problem, healthy []PodDetail) {
+	for _, p := range pods {
+		bad := !p.Ready || p.Restarts > 0
+		if !bad {
+			for _, c := range p.Containers {
+				if c.State != "running" || c.LastExitCode != nil {
+					bad = true
+					break
+				}
+			}
+		}
+		if bad {
+			problem = append(problem, p)
+		} else {
+			healthy = append(healthy, p)
+		}
+	}
+	return problem, healthy
+}
