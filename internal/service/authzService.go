@@ -63,7 +63,9 @@ func (s *AuthzService) Check(token, method, path string) (bool, error) {
 		if f.Method != "" && f.Method != "*" && !strings.EqualFold(f.Method, method) {
 			continue
 		}
-		if matchURI(f.URI, path) {
+		// RBAC 里存的是「网关路径」（/cicd/api/...），而 CICD 内部拿到的是服务本地路径
+		// （/api/...）。两种形式都要认，否则功能点只能满足其中一边。
+		if matchURI(f.URI, path) || matchURI(f.URI, "/cicd"+path) || matchURI(strings.TrimPrefix(f.URI, "/cicd"), path) {
 			return true, nil
 		}
 	}
