@@ -268,6 +268,8 @@ func main() {
 	api.RegisterLanguageRoutes(r, languageSvc)
 	api.RegisterGitServerRoutes(r, gitServerSvc)
 	api.RegisterDocsRoutes(r)
+	// 路由清单：前端「同步功能」直接读这个，不用再维护 staticFunctions.ts
+	r.GET("/api/meta/routes", api.RoutesHandler(r))
 
 	// --- 启动 Asynq worker server ---
 	asynqSrv := queue.NewServer(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB, cfg.WorkerConcurrency)
