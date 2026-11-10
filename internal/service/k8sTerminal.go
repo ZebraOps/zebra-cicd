@@ -63,6 +63,11 @@ func (s *K8SService) PodTerminal(ctx context.Context, clusterID uint, namespace,
 			TTY:       true,
 		}, scheme.ParameterCodec)
 
+	// kubelet 会从 URL 参数里取 TERM 塞进容器环境。不传的话容器里 TERM 是空/dumb，
+	// bash 判定「终端不支持颜色」，于是 ls、git、kubectl 全都不上色 —— 前端看起来就是「没色彩」。
+	// 顺序有讲究：Param 必须在 URL() 之前，否则不会进 query。
+	req.Param("TERM", "xterm-256color")
+
 	exec, err := remotecommand.NewSPDYExecutor(cfg, "POST", req.URL())
 	if err != nil {
 		return err
