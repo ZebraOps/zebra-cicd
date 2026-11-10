@@ -459,3 +459,24 @@ func workloadHealth(w WorkloadSummary) (string, []string) {
 	}
 	return "Healthy", issues
 }
+
+// ListNamespaces 列出集群命名空间（工作负载页的命名空间下拉用）
+func (s *K8SService) ListNamespaces(clusterID uint) ([]string, error) {
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	clientset, err := s.createK8sClient(cluster)
+	if err != nil {
+		return nil, err
+	}
+	list, err := clientset.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(list.Items))
+	for _, ns := range list.Items {
+		out = append(out, ns.Name)
+	}
+	return out, nil
+}
