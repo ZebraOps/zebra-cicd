@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
@@ -337,6 +338,38 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				types.Success(c, list)
 			})
+			// 集群节点视图
+			clusters.GET("/:id/nodes", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListNodes(uint(id))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+
+			// 集群事件中心
+			clusters.GET("/:id/events", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+				workload := strings.TrimSpace(c.Query("workload"))
+				list, err := svc.ListEvents(uint(id), c.Query("namespace"), workload, c.Query("type"), limit)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+
 			// 工作负载视角：按 Deployment/StatefulSet/DaemonSet 汇总副本 + 指标
 			clusters.GET("/:id/workloads", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
