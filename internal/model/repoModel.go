@@ -23,10 +23,13 @@ type RepoResp struct {
 	GitServerID uint `gorm:"index;comment:来源Git站点ID" json:"git_server_id"`
 	ExternalID  int  `gorm:"index;comment:站点内项目ID" json:"external_id"`
 	// ExternalPath 项目在站点里的完整路径（owner/repo）。GitHub/Gitee 的分支接口只认路径
-	ExternalPath  string            `gorm:"size:255;index;comment:站点内项目路径" json:"external_path"`
-	DefaultBranch string            `gorm:"size:100;comment:默认分支" json:"default_branch"`
-	CreatedAt     timeutil.JSONTime `json:"created_at"`
-	UpdatedAt     timeutil.JSONTime `json:"updated_at"`
+	ExternalPath string `gorm:"size:255;index;comment:站点内项目路径" json:"external_path"`
+	// GitServerName/GitServerPlatform 是列表展示「这个仓库从哪同步来的」用的，不进表。
+	GitServerName     string            `gorm:"-" json:"git_server_name"`
+	GitServerPlatform string            `gorm:"-" json:"git_server_platform"`
+	DefaultBranch     string            `gorm:"size:100;comment:默认分支" json:"default_branch"`
+	CreatedAt         timeutil.JSONTime `json:"created_at"`
+	UpdatedAt         timeutil.JSONTime `json:"updated_at"`
 }
 type Repo struct {
 	ID             uint   `gorm:"primaryKey" json:"id"`

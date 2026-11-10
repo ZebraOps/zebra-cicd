@@ -25,6 +25,7 @@ type remoteRepo struct {
 	SSHURL        string
 	DefaultBranch string
 	Language      string
+	Archived      bool
 }
 
 // RemoteProject 对外返回的项目（导入选择用）
@@ -118,14 +119,18 @@ type githubRepo struct {
 	SSHURL        string `json:"ssh_url"`
 	DefaultBranch string `json:"default_branch"`
 	Language      string `json:"language"`
+	Archived      bool   `json:"archived"`
 }
 
+// giteeRepo 注意：Gitee 的仓库对象里**没有** clone_url / archived，
+// 克隆地址只有 html_url（已带 .git）和 ssh_url。少写这条会让同步进来的项目地址全是空串。
 type giteeRepo struct {
 	ID            int    `json:"id"`
 	Name          string `json:"name"`
 	FullName      string `json:"full_name"`
 	Path          string `json:"path"`
 	Description   string `json:"description"`
+	HTMLURL       string `json:"html_url"`
 	CloneURL      string `json:"clone_url"`
 	SSHURL        string `json:"ssh_url"`
 	DefaultBranch string `json:"default_branch"`
@@ -138,7 +143,7 @@ func convertGitHubRepos(in []githubRepo) []remoteRepo {
 		out = append(out, remoteRepo{
 			ID: r.ID, Name: r.Name, Path: r.Name, FullPath: r.FullName,
 			Description: r.Description, HTTPURL: r.CloneURL, SSHURL: r.SSHURL,
-			DefaultBranch: r.DefaultBranch, Language: r.Language,
+			DefaultBranch: r.DefaultBranch, Language: r.Language, Archived: r.Archived,
 		})
 	}
 	return out
@@ -151,9 +156,13 @@ func convertGiteeRepos(in []giteeRepo) []remoteRepo {
 		if p == "" {
 			p = r.Name
 		}
+		httpURL := r.CloneURL
+		if httpURL == "" {
+			httpURL = r.HTMLURL
+		}
 		out = append(out, remoteRepo{
 			ID: r.ID, Name: r.Name, Path: p, FullPath: r.FullName,
-			Description: r.Description, HTTPURL: r.CloneURL, SSHURL: r.SSHURL,
+			Description: r.Description, HTTPURL: httpURL, SSHURL: r.SSHURL,
 			DefaultBranch: r.DefaultBranch, Language: r.Language,
 		})
 	}
@@ -186,6 +195,7 @@ func (s *GitServerService) listRemoteRepos(g model.GitServer, search string, pag
 			HTTPURLToRepo     string `json:"http_url_to_repo"`
 			SSHURLToRepo      string `json:"ssh_url_to_repo"`
 			DefaultBranch     string `json:"default_branch"`
+			Archived          bool   `json:"archived"`
 		}
 		if err := json.Unmarshal(body, &raw); err != nil {
 			return nil, fmt.Errorf("解析项目列表失败: %v", err)
@@ -195,7 +205,7 @@ func (s *GitServerService) listRemoteRepos(g model.GitServer, search string, pag
 			out = append(out, remoteRepo{
 				ID: p.ID, Name: p.Name, Path: p.Path, FullPath: p.PathWithNamespace,
 				Description: p.Description, HTTPURL: p.HTTPURLToRepo, SSHURL: p.SSHURLToRepo,
-				DefaultBranch: p.DefaultBranch,
+				DefaultBranch: p.DefaultBranch, Archived: p.Archived,
 			})
 		}
 		return out, nil
@@ -346,6 +356,7 @@ func (s *GitServerService) getRemoteRepo(g model.GitServer, projectPath string) 
 		HTTPURLToRepo     string `json:"http_url_to_repo"`
 		SSHURLToRepo      string `json:"ssh_url_to_repo"`
 		DefaultBranch     string `json:"default_branch"`
+		Archived          bool   `json:"archived"`
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
 		return nil, err
@@ -353,7 +364,7 @@ func (s *GitServerService) getRemoteRepo(g model.GitServer, projectPath string) 
 	return &remoteRepo{
 		ID: p.ID, Name: p.Name, Path: p.Path, FullPath: p.PathWithNamespace,
 		Description: p.Description, HTTPURL: p.HTTPURLToRepo, SSHURL: p.SSHURLToRepo,
-		DefaultBranch: p.DefaultBranch,
+		DefaultBranch: p.DefaultBranch, Archived: p.Archived,
 	}, nil
 }
 
@@ -460,7 +471,7 @@ func (s *GitServerService) GetProjectDetail(id uint, path string) (*ProjectDetai
 	}
 	lang := normalizeLanguage(r.Language)
 	if lang == "" && (g.Platform == "gitlab" || g.Platform == "gitea") {
-		lang = normalizeLanguage(fetchProjectLanguage(*g, r.ID))
+		lang = normalizeLanguage(fetchProjectLanguage(*g, *r))
 	}
 	return &ProjectDetail{
 		FullPath: r.FullPath, Name: r.Name, EName: r.Path,

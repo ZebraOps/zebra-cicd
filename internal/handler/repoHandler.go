@@ -99,6 +99,11 @@ func (r *RepoRepository) ListWithConditions(conditions types.RepoQueryConditions
 		db = db.Where("repo_manager LIKE ?", "%"+conditions.Manager+"%")
 	}
 
+	// 仓库来源站点。0（手工新增/历史数据）也是有效筛选值，所以只在指针非空时加条件。
+	if conditions.GitServerID != nil {
+		db = db.Where("git_server_id = ?", *conditions.GitServerID)
+	}
+
 	// 获取总数
 	if err := db.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -107,6 +112,32 @@ func (r *RepoRepository) ListWithConditions(conditions types.RepoQueryConditions
 	// 获取分页数据
 	if err := db.Offset(offset).Limit(size).Order("id DESC").Find(&repos).Error; err != nil {
 		return nil, 0, err
+	}
+
+	// 补「来源站点」显示名：只返回 id 的话列表里看不出这个项目是从哪同步来的。
+	if len(repos) > 0 {
+		ids := make([]uint, 0, len(repos))
+		for _, r := range repos {
+			if r.GitServerID != 0 {
+				ids = append(ids, r.GitServerID)
+			}
+		}
+		if len(ids) > 0 {
+			var servers []model.GitServer
+			if err := r.db.Model(&model.GitServer{}).Select("id", "name", "platform").
+				Where("id IN ?", ids).Find(&servers).Error; err == nil {
+				byID := make(map[uint]model.GitServer, len(servers))
+				for _, s := range servers {
+					byID[s.ID] = s
+				}
+				for i := range repos {
+					if s, ok := byID[repos[i].GitServerID]; ok {
+						repos[i].GitServerName = s.Name
+						repos[i].GitServerPlatform = s.Platform
+					}
+				}
+			}
+		}
 	}
 	// 获取分页数据，并预加载关联模板
 	//if err := db.Offset(offset).Limit(size).Preload("Templates").Preload("DeploymentTemplates").Order("id DESC").Find(&repos).Error; err != nil {

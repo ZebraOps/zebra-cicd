@@ -223,7 +223,8 @@ func probeGitServer(g model.GitServer) *GitProbeResult {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		res.Message = "认证失败（401/403）：令牌无效或权限不足"
+		res.Message = authFailureMessage(strings.TrimSpace(g.Token) != "", resp.StatusCode,
+			resp.Header.Get("Content-Type"), body)
 		return res
 	}
 	if resp.StatusCode >= 300 {

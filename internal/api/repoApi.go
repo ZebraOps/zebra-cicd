@@ -56,6 +56,7 @@ func ListReposHandler(c *gin.Context, svc *service.RepoService) {
 	department := c.Query("repo_department")
 	language := c.Query("language")
 	manager := c.Query("repo_manager")
+	gitServerID := c.Query("git_server_id")
 
 	// 解析分页参数
 	page := 1
@@ -80,6 +81,18 @@ func ListReposHandler(c *gin.Context, svc *service.RepoService) {
 		Department: department,
 		Language:   language,
 		Manager:    manager,
+	}
+
+	// 仓库来源：git_server_id=0 是「无来源（手工新增）」，是有效筛选值，
+	// 所以只在参数为空时才不筛。
+	if gitServerID != "" {
+		if id, err := strconv.ParseUint(gitServerID, 10, 64); err == nil {
+			v := uint(id)
+			conditions.GitServerID = &v
+		} else {
+			types.Error(c, http.StatusBadRequest, "git_server_id 需为数字（0 表示无来源）")
+			return
+		}
 	}
 
 	// 调用服务层获取分页数据

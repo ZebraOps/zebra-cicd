@@ -81,6 +81,9 @@ type RepoQueryConditions struct {
 	Department string `json:"department"`
 	Language   string `json:"language"`
 	Manager    string `json:"manager"`
+	// GitServerID 非 nil 时按来源站点过滤。0 是有效值，表示「无来源」
+	// （手工新增的历史数据 git_server_id=0），所以这里必须用指针区分「没传筛选」和「筛 0」。
+	GitServerID *uint `json:"git_server_id"`
 }
 
 type ServerQueryConditions struct {

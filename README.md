@@ -186,6 +186,52 @@ SUCCESS / CANCELLED -> 终态
 > 注意：测试是从 **CICD 服务所在网络**发起的。如果 CICD 跑在容器里，`127.0.0.1` 指的是容器自己，
 > 要填宿主或站点的真实地址（容器内访问宿主可用 `host.docker.internal`）。
 
+## ☸️ 集群与节点运维能力
+
+### 工作负载工作台
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/k8s/clusters/:id/namespaces` | 命名空间列表（前端搜索下拉用） |
+| `GET /api/k8s/clusters/:id/workloads` | 按 Deployment/StatefulSet/DaemonSet 汇总就绪副本、异常摘要、CPU/内存 |
+| `GET /api/k8s/clusters/:id/workloads/:kind/:name/pods` | Pod 列表，支持 `keyword`（Pod 名或 IP）**服务端过滤** + `page`/`size` 分页，返回 `{total, records}` |
+| `POST /api/k8s/clusters/:id/workloads/:kind/:name/restart` | 重启工作负载（`types.StrategicMergePatchType`） |
+
+指标来自 `metrics.k8s.io`，**采集不到时返回 null 而不是 0**——0% 会被误读成“服务空闲”。
+集群需装 metrics-server（kind 环境要打 `--kubelet-insecure-tls`）。
+
+### Pod 日志 / 事件 / 终端 / 文件
+
+| 接口 | 说明 |
+|---|---|
+| `GET .../pods/:pod/logs` | 支持 `previous`（上一次容器）、`tail`、`since`；`since>0` 时只返回增量并忽略 `tail` |
+| `GET .../pods/:pod/events` | Pod 相关事件 |
+| `GET .../pods/:pod/terminal` | **WebSocket**，SPDY + TTY，优先 bash 退 sh，支持 resize |
+| `GET .../pods/:pod/download?path=` | 打 `application/x-tar`，目录也能打包 |
+| `POST .../pods/:pod/upload` | multipart，单文件上限 50MB |
+
+### 诊断上下文包
+
+`GET /api/k8s/clusters/:id/diagnose-context?namespace=&workload=&kind=` 由服务端组装现场快照：
+工作负载状态、Pod 明细、事件、日志尾 8KB、指标、`recent_deploys`、`trace_id`。
+
+**Pod 选取规则**：先取全量（上限 1000）再按健康度分组——未就绪 / 有重启 / 容器非 running / 有过退出码
+算异常，异常的全给（最多 10 个）、正常的补 2 个作对照，最多 12 条进上下文；
+`summary` 里写明「Pod 总数：N，其中异常 M 个」。
+这样几十上百 Pod 的服务不会因为“按页截断”把真正出问题的挡在外面。
+
+### 节点 SSH 与容器操作
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/servers/:id/terminal` | WebSocket，Go `x/crypto/ssh` → sshd，必须先 `RequestPty` 否则 `Shell()` 失败 |
+| `GET /api/servers/:id/containers/:cid/logs` | `since` 秒级增量（前端按最大重叠行去重） |
+| `GET /api/servers/:id/containers/:cid/terminal` | `docker exec -it` 进容器 |
+| `GET/POST .../download`、`.../upload` | 节点与容器内文件传输（容器走 `docker exec` 打 tar） |
+
+**为什么 60 秒会断**：转发器 `socket.create_connection(timeout=)` 的 timeout 会留在 socket 上，
+长连接必须 `settimeout(None)`；nginx 侧 `proxy_read_timeout`/`proxy_send_timeout` 要覆盖空闲时间（现为 3600s）。
+
 ## 📌 两个容易踩的规则（2026-11 修复）
 
 **1. 部署时只替换镜像 tag，不改动 registry 端口与 digest**

@@ -3,10 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
-	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"github.com/ZebraOps/ZebraCICD/pkg/timeutil"
@@ -41,14 +38,15 @@ type gitlabProject struct {
 	Archived          bool   `json:"archived"`
 }
 
-// SyncRepos 拉取该站点下当前令牌可见的项目，按 external_id 认领/更新本地项目列表
+// SyncRepos 拉取该站点下当前令牌可见的项目，按 external_path 认领/更新本地项目列表。
+// 四个平台（gitlab / github / gitee / gitea）都走这条路：差异全部落在 listRemoteRepos 里。
 func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 	g, err := s.Get(id)
 	if err != nil {
 		return nil, err
 	}
-	if g.Platform != "gitlab" {
-		return nil, fmt.Errorf("目前只支持从 GitLab 同步项目（当前平台: %s）", g.Platform)
+	if !platformSyncable(g.Platform) {
+		return nil, fmt.Errorf("暂不支持同步平台 %q（支持 gitlab / github / gitee / gitea）", g.Platform)
 	}
 
 	projects, err := s.listAllRemoteRepos(*g)
@@ -63,6 +61,13 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 		if isPendingDeletionPath(p.FullPath) {
 			res.Skipped++
 			res.Details = append(res.Details, fmt.Sprintf("%s: 计划删除中，跳过", p.FullPath))
+			continue
+		}
+		// 归档项目（GitLab/GitHub/Gitee 都有 archived 标记）同样跳过，
+		// 但要在结果里说明原因，不要静默少几条
+		if p.Archived {
+			res.Skipped++
+			res.Details = append(res.Details, fmt.Sprintf("%s: 已归档，跳过", p.FullPath))
 			continue
 		}
 
@@ -87,6 +92,16 @@ func (s *GitServerService) SyncRepos(id uint) (*SyncReposResult, error) {
 	}).Error
 
 	return res, nil
+}
+
+// platformSyncable 哪些平台能整站同步。平台差异全在 listRemoteRepos 里，
+// 同步主流程本身与平台无关，所以这里是唯一需要加平台的地方。
+func platformSyncable(platform string) bool {
+	switch platform {
+	case "gitlab", "github", "gitee", "gitea":
+		return true
+	}
+	return false
 }
 
 // uniqueRepoName c_name / e_name 都是唯一索引：站点里可能有同名项目（不同 group），
@@ -123,30 +138,26 @@ func lastPathSegment(u string) string {
 	return parts[len(parts)-1]
 }
 
-// fetchProjectLanguage 取项目的主语言（GitLab 的项目列表不带这个字段）。
+// fetchProjectLanguage 取项目的主语言（GitLab/Gitea 的项目列表不带这个字段；
+// GitHub/Gitee 的仓库对象里直接有 language，不用额外请求）。
 // 拿不到就返回空串，调用方保留原值——语言不是关键信息，不该因为它失败整次同步。
-func fetchProjectLanguage(g model.GitServer, projectID int) string {
-	base := strings.TrimRight(g.APIURL, "/")
-	if !strings.Contains(base, "/api/") {
-		base += "/api/v4"
-	}
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/projects/%d/languages", base, projectID), nil)
-	if err != nil {
+func fetchProjectLanguage(g model.GitServer, p remoteRepo) string {
+	var path string
+	switch g.Platform {
+	case "gitlab":
+		path = fmt.Sprintf("/projects/%d/languages", p.ID)
+	case "gitea":
+		// Gitea 的语言接口只认 owner/repo
+		path = fmt.Sprintf("/repos/%s/languages", p.FullPath)
+	default:
 		return ""
 	}
-	req.Header.Set("PRIVATE-TOKEN", strings.TrimSpace(g.Token))
-
-	client := &http.Client{Timeout: 8 * time.Second}
-	resp, err := client.Do(req)
+	body, err := gitGet(g, path, nil)
 	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
 		return ""
 	}
 	var langs map[string]float64
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&langs); err != nil {
+	if err := json.Unmarshal(body, &langs); err != nil {
 		return ""
 	}
 	best, bestPct := "", 0.0
@@ -179,7 +190,7 @@ func normalizeLanguage(lang string) string {
 func (s *GitServerService) upsertRepo(g model.GitServer, p remoteRepo) (created bool, err error) {
 	language := normalizeLanguage(p.Language)
 	if language == "" && (g.Platform == "gitlab" || g.Platform == "gitea") {
-		language = normalizeLanguage(fetchProjectLanguage(g, p.ID))
+		language = normalizeLanguage(fetchProjectLanguage(g, p))
 	}
 
 	var existing model.Repo
