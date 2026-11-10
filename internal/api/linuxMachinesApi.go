@@ -316,6 +316,14 @@ func RegisterServerRoutes(r *gin.Engine, svc *service.ServerService) {
 		})
 
 		// 获取容器列表
+		// 节点终端（SSH shell）
+		g.GET("/:id/terminal", func(c *gin.Context) { NodeTerminalHandler(c, svc) })
+
+		// 容器终端（docker exec -it）
+		g.GET("/:id/containers/:cid/terminal", func(c *gin.Context) { ContainerTerminalHandler(c, svc) })
+
+		// 容器日志
+		g.GET("/:id/containers/:cid/logs", func(c *gin.Context) { ContainerLogsHandler(c, svc) })
 		g.GET("/:id/containers", func(c *gin.Context) {
 			ListContainersHandler(c, svc)
 		})
