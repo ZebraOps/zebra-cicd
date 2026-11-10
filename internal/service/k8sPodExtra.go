@@ -69,7 +69,7 @@ func (s *K8SService) ListPodEvents(clusterID uint, namespace, pod string, limit 
 }
 
 // PodLogs 取容器日志；previous=true 取上一次容器（崩溃前那次）的日志
-func (s *K8SService) PodLogs(clusterID uint, namespace, pod, container string, tail int64, previous bool) (string, error) {
+func (s *K8SService) PodLogs(clusterID uint, namespace, pod, container string, tail int64, previous bool, since int64) (string, error) {
 	cluster, err := s.clusterRepo.GetByID(clusterID)
 	if err != nil {
 		return "", err
@@ -86,7 +86,17 @@ func (s *K8SService) PodLogs(clusterID uint, namespace, pod, container string, t
 		tail = 2000
 	}
 
-	opts := &corev1.PodLogOptions{TailLines: &tail, Previous: previous}
+	opts := &corev1.PodLogOptions{Previous: previous}
+	if since > 0 {
+		// 跟随最新：只要这个时间点之后的（K8s 只支持「最近 N 秒」）
+		secs := time.Now().Unix() - since + 1
+		if secs < 1 {
+			secs = 1
+		}
+		opts.SinceSeconds = &secs
+	} else {
+		opts.TailLines = &tail
+	}
 	if container != "" {
 		opts.Container = container
 	}

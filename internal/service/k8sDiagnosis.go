@@ -98,7 +98,7 @@ func (s *K8SService) BuildDiagnosisContext(clusterID uint, namespace, workload, 
 			}
 		}
 	}
-	text, err := s.PodLogs(clusterID, namespace, target, container, 200, previous)
+	text, err := s.PodLogs(clusterID, namespace, target, container, 200, previous, 0)
 	if err == nil && strings.TrimSpace(text) != "" {
 		if len(text) > maxLogTailBytes {
 			text = text[len(text)-maxLogTailBytes:]

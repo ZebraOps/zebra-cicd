@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"github.com/ZebraOps/ZebraCICD/internal/service"
@@ -419,13 +420,15 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					return
 				}
 				tail, _ := strconv.ParseInt(c.DefaultQuery("tail", "500"), 10, 64)
+				since, _ := strconv.ParseInt(c.DefaultQuery("since", "0"), 10, 64)
 				previous := c.Query("previous") == "true"
-				text, err := svc.PodLogs(uint(id), c.Query("namespace"), c.Param("pod"), c.Query("container"), tail, previous)
+				now := time.Now().Unix()
+				text, err := svc.PodLogs(uint(id), c.Query("namespace"), c.Param("pod"), c.Query("container"), tail, previous, since)
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return
 				}
-				types.Success(c, map[string]interface{}{"content": text, "previous": previous})
+				types.Success(c, map[string]interface{}{"content": text, "previous": previous, "since": now})
 			})
 			// 某个工作负载下的 Pod（kind 传 Deployment/StatefulSet/DaemonSet）
 			clusters.GET("/:id/workloads/:kind/:name/pods", func(c *gin.Context) {
