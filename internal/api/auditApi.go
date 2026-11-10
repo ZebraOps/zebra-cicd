@@ -58,5 +58,7 @@ func RegisterAuditRoutes(r *gin.Engine, svc *service.AuditService) {
 		g.GET("/actions", func(c *gin.Context) {
 			types.Success(c, svc.Actions())
 		})
+
+		// 注：能力清单挂在 /api/authz 下，见 RegisterAuthzRoutes
 	}
 }

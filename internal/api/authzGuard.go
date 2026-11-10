@@ -47,3 +47,42 @@ func requireCap(c *gin.Context) bool {
 	}
 	return true
 }
+
+// capabilityProbes 前端「按钮是否显示」用的能力清单。
+// 每一项给一个样例请求路径，复用 Check 的匹配逻辑判断用户是否被授权。
+var capabilityProbes = map[string]struct {
+	Method string
+	Path   string
+}{
+	"pod.terminal":       {"GET", "/api/k8s/clusters/1/pods/pod-x/terminal"},
+	"pod.transfer":       {"POST", "/api/k8s/clusters/1/pods/pod-x/upload"},
+	"workload.restart":   {"POST", "/api/k8s/clusters/1/workloads/Deployment/app/restart"},
+	"pod.diagnostics":    {"GET", "/api/k8s/clusters/1/diagnose-context"},
+	"node.terminal":      {"GET", "/api/linux-machines/1/terminal"},
+	"container.terminal": {"GET", "/api/linux-machines/1/containers/c-x/terminal"},
+	"container.action":   {"POST", "/api/linux-machines/1/containers/c-x/restart"},
+	"node.transfer":      {"POST", "/api/linux-machines/1/upload"},
+	"batch.command":      {"POST", "/api/linux-machines/batch-command"},
+}
+
+// CapabilitiesHandler 返回当前用户在各高危动作上的权限，前端据此决定按钮显不显示
+func CapabilitiesHandler(c *gin.Context) {
+	out := map[string]bool{}
+	if authzSvc == nil {
+		for k := range capabilityProbes {
+			out[k] = true
+		}
+		types.Success(c, out)
+		return
+	}
+	token := requestToken(c)
+	for key, probe := range capabilityProbes {
+		ok, err := authzSvc.Check(token, probe.Method, probe.Path)
+		if err != nil {
+			out[key] = false
+			continue
+		}
+		out[key] = ok
+	}
+	types.Success(c, out)
+}

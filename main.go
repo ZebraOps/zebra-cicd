@@ -255,6 +255,7 @@ func main() {
 	api.SetAuditService(auditSvc)
 	api.SetAuthzService(service.NewAuthzService(cfg.RBACURL))
 	api.RegisterAuditRoutes(r, auditSvc)
+	r.GET("/api/authz/capabilities", api.CapabilitiesHandler)
 	api.RegisterK8SRoutes(r, k8sSvc)
 	api.RegisterServerRoutes(r, serverSvc)
 	api.RegisterContainerRoutes(r, serverSvc)
