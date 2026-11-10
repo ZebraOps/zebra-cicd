@@ -69,6 +69,9 @@ func (t *wsTerminal) Next() *remotecommand.TerminalSize {
 
 // TerminalHandler 交互式终端
 func TerminalHandler(c *gin.Context, svc *service.K8SService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")

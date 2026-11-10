@@ -18,6 +18,9 @@ import (
 // 复用 k8sTerminalApi.go 里的 wsTerminal（NUL 前缀控制帧 + 原始按键直传）。
 
 func NodeTerminalHandler(c *gin.Context, svc *service.ServerService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
@@ -43,6 +46,9 @@ func NodeTerminalHandler(c *gin.Context, svc *service.ServerService) {
 }
 
 func ContainerTerminalHandler(c *gin.Context, svc *service.ServerService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
@@ -88,6 +94,9 @@ func ContainerLogsHandler(c *gin.Context, svc *service.ServerService) {
 
 // NodeDownloadHandler / NodeUploadHandler：节点文件下载/上传
 func NodeDownloadHandler(c *gin.Context, svc *service.ServerService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
@@ -109,6 +118,9 @@ func NodeDownloadHandler(c *gin.Context, svc *service.ServerService) {
 }
 
 func NodeUploadHandler(c *gin.Context, svc *service.ServerService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")

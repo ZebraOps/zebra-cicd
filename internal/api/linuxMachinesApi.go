@@ -360,6 +360,9 @@ func HostMetricsHandler(c *gin.Context, svc *service.ServerService) {
 
 // ContainerActionHandler 容器 start/stop/restart
 func ContainerActionHandler(c *gin.Context, svc *service.ServerService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
@@ -382,6 +385,9 @@ func ContainerActionHandler(c *gin.Context, svc *service.ServerService) {
 
 // BatchCommandHandler 一批机器执行同一条命令
 func BatchCommandHandler(c *gin.Context, svc *service.ServerService) {
+	if !requireCap(c) {
+		return
+	}
 	var req struct {
 		ServerIDs []uint `json:"server_ids" binding:"required"`
 		Command   string `json:"command" binding:"required"`

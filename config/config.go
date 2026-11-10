@@ -18,10 +18,11 @@ type Config struct {
 	SecretsPath  string
 	Logging      types.LoggingConfig
 
+	RBACURL     string
 	JenkinsURL  string
 	JenkinsUser string
 	JenkinsPass string
-	
+
 	// Nacos 配置中心（可选）
 	NacosServerAddr string // Nacos 服务器地址，如 "192.168.192.87:8848"
 	NacosNamespace  string // 命名空间 ID，如 "zebra-dev"
@@ -66,6 +67,8 @@ func Load() *Config {
 	viper.SetDefault("app.Port", "4123")
 	viper.SetDefault("app.GitLabURL", "https://gitlab.com")
 	viper.SetDefault("app.HarborURL", "registry.cn-shanghai.aliyuncs.com")
+	// 高危动作（终端/上传下载/批量命令）事前校验权限时用；容器里访问宿主机上的 RBAC
+	viper.SetDefault("app.RBACURL", "http://host.docker.internal:4122")
 
 	// 注意：YAML配置中使用的是"5m"这样的字符串格式，需要特殊处理
 	workerPeriodStr := viper.GetString("app.WorkerPeriod")
@@ -89,7 +92,7 @@ func Load() *Config {
 	viper.SetDefault("logging.encoding", "json")
 	viper.SetDefault("logging.output_paths", []string{"stdout"})
 	viper.SetDefault("logging.error_output_paths", []string{"stderr"})
-	
+
 	// Nacos 默认值
 	viper.SetDefault("nacos.username", "nacos")
 	viper.SetDefault("nacos.password", "nacos")
@@ -106,7 +109,7 @@ func Load() *Config {
 		JenkinsPass:  viper.GetString("app.JenkinsPass"),
 		WorkerPeriod: workerPeriod,
 		SecretsPath:  viper.GetString("app.SecretsPath"),
-		
+
 		// Nacos 配置
 		NacosServerAddr: viper.GetString("nacos.server_addr"),
 		NacosNamespace:  viper.GetString("nacos.namespace"),
@@ -116,6 +119,7 @@ func Load() *Config {
 
 		// Redis & Asynq
 		RedisAddr:         viper.GetString("redis.addr"),
+		RBACURL:           viper.GetString("app.RBACURL"),
 		RedisPassword:     viper.GetString("redis.password"),
 		RedisDB:           viper.GetInt("redis.db"),
 		WorkerConcurrency: viper.GetInt("worker.concurrency"),

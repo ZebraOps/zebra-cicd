@@ -253,6 +253,7 @@ func main() {
 	// 注册路由
 	auditSvc := service.NewAuditService(db)
 	api.SetAuditService(auditSvc)
+	api.SetAuthzService(service.NewAuthzService(cfg.RBACURL))
 	api.RegisterAuditRoutes(r, auditSvc)
 	api.RegisterK8SRoutes(r, k8sSvc)
 	api.RegisterServerRoutes(r, serverSvc)
