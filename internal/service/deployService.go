@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1211,12 +1212,31 @@ func (s *DeployService) applyDeploymentWithMode(clientset *kubernetes.Clientset,
 				WithEnvFrom(envFrom...)
 		})
 
+	// 按 digest 部署后，镜像引用里不再有构建时间戳，光看 repo@sha256:… 不知道是什么时候构建的。
+	// 把 tag / digest / 部署时间写进 Pod 模板注解：注解会带到 Pod 上，
+	// kubectl describe pod、平台的 Pod 列表都能看到，信息不丢。
+	templateAnnotations := map[string]string{}
+	for k, v := range deployment.Spec.Template.Annotations {
+		templateAnnotations[k] = v
+	}
+	if task.ImageTag != "" {
+		templateAnnotations["zebraops.io/image-tag"] = task.ImageTag
+	}
+	if task.ImageDigest != "" {
+		templateAnnotations["zebraops.io/image-digest"] = task.ImageDigest
+	}
+	templateAnnotations["zebraops.io/deployed-at"] = time.Now().Format(time.RFC3339)
+	if task.ID > 0 {
+		templateAnnotations["zebraops.io/deploy-task"] = strconv.Itoa(int(task.ID))
+	}
+
 	applyConfig := appsv1apply.Deployment(deployment.Name, deployment.Namespace).
 		WithSpec(appsv1apply.DeploymentSpec().
 			WithReplicas(replicas).
 			WithSelector(selector).
 			WithTemplate(corev1apply.PodTemplateSpec().
 				WithLabels(deployment.Spec.Template.Labels).
+				WithAnnotations(templateAnnotations).
 				WithSpec(corev1apply.PodSpec().
 					WithContainers(containers...), // 直接传递指针切片
 				),
