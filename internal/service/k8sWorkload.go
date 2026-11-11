@@ -35,6 +35,7 @@ type WorkloadSummary struct {
 	Status     string   `json:"status"`
 	Issues     []string `json:"issues"`
 	AgeSeconds int64    `json:"age_seconds"`
+	Restarts   int32    `json:"restarts"` // 该工作负载所有 Pod 的重启次数之和（排「谁在反复崩」用）
 
 	// 指标：没有 metrics-server 时保持 nil，前端显示「未采集」而不是 0
 	CPUMilli      *int64   `json:"cpu_milli,omitempty"`
@@ -83,6 +84,7 @@ type ContainerDetail struct {
 type podUsage struct {
 	cpuMilli int64
 	memBytes int64
+	restarts int32
 }
 
 // ListWorkloads 汇总某命名空间（namespace 为空表示全部）的工作负载
@@ -97,6 +99,12 @@ func (s *K8SService) ListWorkloads(clusterID uint, namespace string) ([]Workload
 	}
 	ctx := context.Background()
 	usage := s.podUsageMap(clusterID, namespace)
+	restarts := s.podRestartMap(clusterID, namespace)
+	for name, n := range restarts { // 把重启数并进用量表，后面按工作负载前缀汇总
+		u := usage[name]
+		u.restarts = n
+		usage[name] = u
+	}
 	now := time.Now()
 
 	var out []WorkloadSummary
@@ -168,12 +176,14 @@ func (s *K8SService) ListWorkloads(clusterID uint, namespace string) ([]Workload
 	// 用它把 Pod 指标汇总到工作负载，省掉一次额外查询。
 	for i := range out {
 		var cpu, mem int64
+		var restarts int32
 		var has bool
 		prefix := out[i].Name + "-"
 		for podName, u := range usage {
 			if strings.HasPrefix(podName, prefix) {
 				cpu += u.cpuMilli
 				mem += u.memBytes
+				restarts += u.restarts
 				has = true
 			}
 		}
@@ -182,6 +192,7 @@ func (s *K8SService) ListWorkloads(clusterID uint, namespace string) ([]Workload
 		}
 		c, m := cpu, mem
 		out[i].CPUMilli, out[i].MemBytes = &c, &m
+		out[i].Restarts = restarts
 		if out[i].CPULimitMilli != nil && *out[i].CPULimitMilli > 0 {
 			p := float64(cpu) / float64(*out[i].CPULimitMilli) * 100
 			out[i].CPUPercent = &p
@@ -195,7 +206,7 @@ func (s *K8SService) ListWorkloads(clusterID uint, namespace string) ([]Workload
 }
 
 // ListWorkloadPods 某工作负载下的 Pod（kind/name 为空则列出全部）
-func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name, keyword string, page, size int) ([]PodDetail, int64, error) {
+func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name, keyword string, onlyAbnormal bool, page, size int) ([]PodDetail, int64, error) {
 	cluster, err := s.clusterRepo.GetByID(clusterID)
 	if err != nil {
 		return nil, 0, err
@@ -275,6 +286,27 @@ func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name, key
 			pd.CPUMilli, pd.MemBytes = &c, &m
 		}
 		out = append(out, pd)
+	}
+
+	// 只看异常：非 Running/Succeeded，或有容器处于 waiting（CrashLoopBackOff / ImagePullBackOff 等），
+	// 或重启次数 > 0。模型问「有没有起不来的」时不用自己全量拉下来筛。
+	if onlyAbnormal {
+		abnormal := make([]PodDetail, 0, len(out))
+		for _, p := range out {
+			bad := p.Status != "Running" && p.Status != "Succeeded"
+			for _, c := range p.Containers {
+				if c.State == "waiting" || c.LastExitCode != nil {
+					bad = true
+				}
+			}
+			if p.Restarts > 0 {
+				bad = true
+			}
+			if bad {
+				abnormal = append(abnormal, p)
+			}
+		}
+		out = abnormal
 	}
 
 	// 关键字过滤（Pod 名 or IP）与分页都放服务端：真实环境一个服务几十上百个 Pod，
@@ -540,7 +572,7 @@ type WorkloadStats struct {
 // 真实环境一个集群几十上百个服务，前端拉全量再本地过滤撑不住：
 // 每次刷新都传几十 KB，而且搜索只能在已加载的数据里找。
 // 这里按名字/类型/状态过滤，再切片分页，同时把统计一起返回。
-func (s *K8SService) ListWorkloadsFiltered(clusterID uint, namespace, keyword, status string, page, size int) ([]WorkloadSummary, int64, WorkloadStats, error) {
+func (s *K8SService) ListWorkloadsFiltered(clusterID uint, namespace, keyword, status, sortBy string, page, size int) ([]WorkloadSummary, int64, WorkloadStats, error) {
 	all, err := s.ListWorkloads(clusterID, namespace)
 	if err != nil {
 		return nil, 0, WorkloadStats{}, err
@@ -586,9 +618,31 @@ func (s *K8SService) ListWorkloadsFiltered(clusterID uint, namespace, keyword, s
 		filtered = append(filtered, w)
 	}
 
-	// 异常排前面：降级/不可用要第一屏能看到
+	// 默认：异常排前面（降级/不可用要第一屏能看到），同类按名字
+	// sort=cpu|mem|restarts 时按指标降序——「哪个服务吃 CPU 最多 / 谁在反复崩」直接出结果，
+	// 不用模型自己把所有工作负载拉下来排序。
 	rank := map[string]int{"Down": 0, "Degraded": 1, "Healthy": 2}
+	val := func(w WorkloadSummary) int64 {
+		switch sortBy {
+		case "cpu":
+			if w.CPUMilli != nil {
+				return *w.CPUMilli
+			}
+		case "mem":
+			if w.MemBytes != nil {
+				return *w.MemBytes
+			}
+		case "restarts":
+			return int64(w.Restarts)
+		}
+		return 0
+	}
 	sort.SliceStable(filtered, func(i, j int) bool {
+		if sortBy != "" {
+			if vi, vj := val(filtered[i]), val(filtered[j]); vi != vj {
+				return vi > vj
+			}
+		}
 		ri, rj := rank[filtered[i].Status], rank[filtered[j].Status]
 		if ri != rj {
 			return ri < rj
@@ -612,4 +666,30 @@ func (s *K8SService) ListWorkloadsFiltered(clusterID uint, namespace, keyword, s
 		end = len(filtered)
 	}
 	return filtered[start:end], total, stats, nil
+}
+
+// podRestartMap 每个 Pod 的重启总数（所有容器之和）。
+// metrics.k8s.io 不含重启数，得单独读 Pod 状态；一次 list 拿全，避免按 Pod 逐个查。
+func (s *K8SService) podRestartMap(clusterID uint, namespace string) map[string]int32 {
+	out := map[string]int32{}
+	cluster, err := s.clusterRepo.GetByID(clusterID)
+	if err != nil {
+		return out
+	}
+	cs, err := s.createK8sClient(cluster)
+	if err != nil {
+		return out
+	}
+	pods, err := cs.CoreV1().Pods(namespace).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		return out
+	}
+	for i := range pods.Items {
+		var n int32
+		for _, c := range pods.Items[i].Status.ContainerStatuses {
+			n += c.RestartCount
+		}
+		out[pods.Items[i].Name] = n
+	}
+	return out
 }

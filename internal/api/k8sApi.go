@@ -285,7 +285,7 @@ func ListPodsHandler(c *gin.Context, svc *service.K8SService) {
 		namespace = "default"
 	}
 
-	pods, err := svc.ListPods(uint(id), namespace)
+	pods, err := svc.ListPods(uint(id), namespace, c.Query("abnormal") == "true")
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -556,7 +556,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					return
 				}
 				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
-				list, err := svc.ListJobs(uint(id), c.Query("namespace"), c.Query("cronjob"), limit)
+				list, err := svc.ListJobs(uint(id), c.Query("namespace"), c.Query("cronjob"), c.Query("status"), limit)
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return
@@ -704,7 +704,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 				size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
 				rows, total, stats, err := svc.ListWorkloadsFiltered(
-					uint(id), c.Query("namespace"), c.Query("keyword"), c.Query("status"), page, size)
+					uint(id), c.Query("namespace"), c.Query("keyword"), c.Query("status"), c.Query("sort"), page, size)
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return
@@ -819,7 +819,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 				size, _ := strconv.Atoi(c.DefaultQuery("size", "10"))
-				list, total, err := svc.ListWorkloadPods(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"), c.Query("keyword"), page, size)
+				list, total, err := svc.ListWorkloadPods(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"), c.Query("keyword"), c.Query("abnormal") == "true", page, size)
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return

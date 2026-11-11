@@ -58,7 +58,7 @@ func (s *K8SService) BuildDiagnosisContext(clusterID uint, namespace, workload, 
 
 	// Pod 明细：先取全量（上限 1000），再挑「有问题的」喂给模型。
 	// 真实环境一个服务几十上百个 Pod，按页截断前 N 个会把真正出问题的挡在外面。
-	allPods, allTotal, err := s.ListWorkloadPods(clusterID, namespace, kind, workload, "", 1, 1000)
+	allPods, allTotal, err := s.ListWorkloadPods(clusterID, namespace, kind, workload, "", false, 1, 1000)
 	if err != nil {
 		return nil, err
 	}

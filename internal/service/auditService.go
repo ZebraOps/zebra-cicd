@@ -86,13 +86,15 @@ func (s *AuditService) Record(e AuditEntry) {
 
 // AuditFilter 查询条件
 type AuditFilter struct {
-	User      string
-	Action    string
-	ClusterID uint
-	ServerID  uint
-	Since     *time.Time
-	Page      int
-	Size      int
+	User         string
+	Action       string
+	Result       string // success / failed —— 查「被拒绝/失败的操作」时用
+	ActionPrefix string // 如 permission. → 只看权限相关的拒绝
+	ClusterID    uint
+	ServerID     uint
+	Since        *time.Time
+	Page         int
+	Size         int
 }
 
 // List 分页查询审计记录
@@ -103,6 +105,12 @@ func (s *AuditService) List(f AuditFilter) ([]model.AuditLog, int64, error) {
 	}
 	if f.Action != "" {
 		q = q.Where("action = ?", f.Action)
+	}
+	if f.Result != "" {
+		q = q.Where("result = ?", f.Result)
+	}
+	if f.ActionPrefix != "" {
+		q = q.Where("action LIKE ?", f.ActionPrefix+"%")
 	}
 	if f.ClusterID > 0 {
 		q = q.Where("cluster_id = ?", f.ClusterID)

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
@@ -37,6 +39,15 @@ type DeployStats struct {
 	Running   int64       `json:"running"`
 	Operator  string      `json:"operator,omitempty"`
 	Truncated bool        `json:"truncated"`
+	// FailReasons 失败原因 TOP5（按次数降序）。
+	// 问「失败原因是什么」时直接给结论，别让模型再翻一遍任务列表。
+	FailReasons []FailReason `json:"fail_reasons"`
+}
+
+// FailReason 一种失败原因及其次数
+type FailReason struct {
+	Reason string `json:"reason"`
+	Count  int64  `json:"count"`
 }
 
 // Stats 按天统计发布任务。operator 非空时只统计该发起人。
@@ -47,6 +58,37 @@ func (s *DeployStatService) Stats(days int, operator string) (*DeployStats, erro
 	now := time.Now()
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -(days - 1))
 
+	byDay := map[string]*DailyStat{}
+	out := &DeployStats{Operator: operator, Days: make([]DailyStat, 0, days)}
+
+	// 失败原因聚合：同一条 message 会重复很多次（同一个坏分支反复试），按原因归并更有用
+	{
+		var fails []model.DeployTask
+		fq := s.db.Model(&model.DeployTask{}).Where("created_at >= ? AND status IN ?", start, []string{"FAILED", "CANCELLED"})
+		if operator != "" {
+			fq = fq.Where(`"operator" = ?`, operator)
+		}
+		if err := fq.Select("message").Find(&fails).Error; err == nil {
+			cnt := map[string]int64{}
+			for _, f := range fails {
+				r := strings.TrimSpace(f.Message)
+				if r == "" {
+					r = "（无失败说明）"
+				}
+				if len([]rune(r)) > 80 {
+					r = string([]rune(r)[:80])
+				}
+				cnt[r]++
+			}
+			for k, v := range cnt {
+				out.FailReasons = append(out.FailReasons, FailReason{Reason: k, Count: v})
+			}
+			sort.Slice(out.FailReasons, func(i, j int) bool { return out.FailReasons[i].Count > out.FailReasons[j].Count })
+			if len(out.FailReasons) > 5 {
+				out.FailReasons = out.FailReasons[:5]
+			}
+		}
+	}
 	q := s.db.Model(&model.DeployTask{}).Where("created_at >= ?", start)
 	if operator != "" {
 		q = q.Where(`"operator" = ?`, operator)
@@ -57,8 +99,6 @@ func (s *DeployStatService) Stats(days int, operator string) (*DeployStats, erro
 		return nil, err
 	}
 
-	byDay := map[string]*DailyStat{}
-	out := &DeployStats{Operator: operator, Days: make([]DailyStat, 0, days)}
 	for i := 0; i < days; i++ {
 		d := start.AddDate(0, 0, i).Format("2006-01-02")
 		byDay[d] = &DailyStat{Date: d}

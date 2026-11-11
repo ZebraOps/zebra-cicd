@@ -45,6 +45,7 @@ func RegisterAuditRoutes(r *gin.Engine, svc *service.AuditService) {
 			}
 			list, total, err := svc.List(service.AuditFilter{
 				User: c.Query("user"), Action: c.Query("action"),
+				Result: c.Query("result"), ActionPrefix: c.Query("action_prefix"),
 				ClusterID: uint(clusterID), ServerID: uint(serverID),
 				Since: since, Page: page, Size: size,
 			})

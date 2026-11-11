@@ -49,7 +49,7 @@ func (s *K8SService) TestConnection(clusterID uint) error {
 }
 
 // ListPods 获取Pod列表
-func (s *K8SService) ListPods(clusterID uint, namespace string) ([]types.PodInfo, error) {
+func (s *K8SService) ListPods(clusterID uint, namespace string, onlyAbnormal bool) ([]types.PodInfo, error) {
 	cluster, err := s.clusterRepo.GetByID(clusterID)
 	if err != nil {
 		return nil, err
@@ -76,6 +76,21 @@ func (s *K8SService) ListPods(clusterID uint, namespace string) ([]types.PodInfo
 			startTime = &pod.Status.StartTime.Time
 		}
 
+		// 只看异常的：非 Running/Succeeded，或有容器 waiting（CrashLoopBackOff / ImagePullBackOff）
+		if onlyAbnormal {
+			bad := podStatus != "Running" && podStatus != "Succeeded"
+			for _, cs := range pod.Status.ContainerStatuses {
+				if cs.State.Waiting != nil {
+					bad = true
+				}
+				if cs.RestartCount > 0 {
+					bad = true
+				}
+			}
+			if !bad {
+				continue
+			}
+		}
 		pods = append(pods, types.PodInfo{
 			Name:      pod.Name,
 			Status:    podStatus,

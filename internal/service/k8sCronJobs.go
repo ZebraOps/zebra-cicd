@@ -77,7 +77,7 @@ func (s *K8SService) ListCronJobs(clusterID uint, namespace string) ([]CronJobIt
 }
 
 // ListJobs Job 运行记录（可按 CronJob 名过滤）
-func (s *K8SService) ListJobs(clusterID uint, namespace, cronJob string, limit int) ([]JobItem, error) {
+func (s *K8SService) ListJobs(clusterID uint, namespace, cronJob, status string, limit int) ([]JobItem, error) {
 	cs, err := s.clientset(clusterID)
 	if err != nil {
 		return nil, err
@@ -92,6 +92,9 @@ func (s *K8SService) ListJobs(clusterID uint, namespace, cronJob string, limit i
 		job := &list.Items[i]
 		owner := cronJobOwner(job)
 		if cronJob != "" && owner != cronJob {
+			continue
+		}
+		if status != "" && jobStatus(job) != status { // 只看失败的：模型不用自己筛
 			continue
 		}
 		out = append(out, JobItem{
