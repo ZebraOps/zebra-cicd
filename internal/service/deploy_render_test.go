@@ -189,3 +189,20 @@ func TestReplaceImageTag(t *testing.T) {
 		})
 	}
 }
+
+// TestReplaceImageDigest 覆盖按 digest 部署的镜像引用替换。
+// 带端口的 registry、已有 tag、已有 digest 三种输入都不能把镜像名拼坏。
+func TestReplaceImageDigest(t *testing.T) {
+	cases := []struct{ image, digest, want string }{
+		{"registry:5000/zebra/api:1.0", "sha256:abc", "registry:5000/zebra/api@sha256:abc"},
+		{"registry:5000/zebra/api", "sha256:abc", "registry:5000/zebra/api@sha256:abc"},
+		{"registry:5000/zebra/api@sha256:old", "sha256:abc", "registry:5000/zebra/api@sha256:abc"},
+		{"api:1.0", "sha256:abc", "api@sha256:abc"},
+		{"api", "sha256:abc", "api@sha256:abc"},
+	}
+	for _, c := range cases {
+		if got := replaceImageDigest(c.image, c.digest); got != c.want {
+			t.Fatalf("replaceImageDigest(%q, %q) = %q, want %q", c.image, c.digest, got, c.want)
+		}
+	}
+}

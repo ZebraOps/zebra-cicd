@@ -1,6 +1,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,4 +140,48 @@ func (h *HarborClient) GetImageTags(project, repository string) ([]HarborTag, er
 		out = append(out, d.Tags...)
 	}
 	return out, nil
+}
+
+// GetImageDigest 取某个 tag 对应的 manifest digest（Docker Registry V2 协议）。
+//
+// 为什么需要它：按 tag 部署时，「发布了什么」和「实际跑的是什么」可能对不上——
+// 同一个 tag 可以被重复推送覆盖，节点上 IfNotPresent 还会复用旧镜像。
+// 按 digest 部署（repo@sha256:...）之后这两者永远一致。
+//
+// 多架构镜像拿到的是 manifest list/index 的 digest，kubelet 会自己挑对应架构的 manifest，
+// 这正是按 digest 部署想要的行为。
+func (h *HarborClient) GetImageDigest(project, repository, tag string) (string, error) {
+	u := fmt.Sprintf("%s/v2/%s/%s/manifests/%s", h.baseURL, project, repository, tag)
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return "", fmt.Errorf("registry 请求构造失败: url=%s, err=%v", u, err)
+	}
+	accepts := []string{
+		"application/vnd.docker.distribution.manifest.v2+json",
+		"application/vnd.docker.distribution.manifest.list.v2+json",
+		"application/vnd.oci.image.manifest.v1+json",
+		"application/vnd.oci.image.index.v1+json",
+	}
+	req.Header.Set("Accept", strings.Join(accepts, ", "))
+
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", &HarborStatusError{StatusCode: resp.StatusCode, URL: u, Body: string(body)}
+	}
+
+	// 标准 registry 会回这个头；自己算一遍作为退路（某些代理会剥掉响应头）
+	if dg := resp.Header.Get("Docker-Content-Digest"); dg != "" {
+		return dg, nil
+	}
+	h2 := sha256.New()
+	if _, err := io.Copy(h2, resp.Body); err != nil {
+		return "", fmt.Errorf("读取 manifest 失败: %w", err)
+	}
+	return "sha256:" + hex.EncodeToString(h2.Sum(nil)), nil
 }

@@ -130,7 +130,8 @@ func (s *DeployService) RollbackTask(sourceID uint, operator string) (*model.Dep
 		ProjectID:      src.ProjectID,
 		EnvID:          src.EnvID,
 		GitRef:         src.GitRef,
-		ImageTag:       src.ImageTag, // 关键：沿用旧镜像，不重新构建
+		ImageTag:       src.ImageTag,    // 关键：沿用旧镜像，不重新构建
+		ImageDigest:    src.ImageDigest, // 同一个镜像的 digest 也沿用，别重新按 tag 解析
 		K8sClusterID:   src.K8sClusterID,
 		K8sNamespace:   src.K8sNamespace,
 		JenkinsJobName: src.JenkinsJobName,

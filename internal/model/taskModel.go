@@ -3,17 +3,19 @@ package model
 import "time"
 
 type DeployTask struct {
-	ID         uint      `gorm:"primaryKey" json:"id"`
-	ProjectID  uint      `gorm:"comment:项目ID" json:"project_id"`
-	EnvID      uint      `gorm:"comment:环境ID" json:"env_id"`
-	GitRef     string    `gorm:"size:255;comment:Git引用（分支/标签）" json:"git_ref"`
-	ImageTag   string    `gorm:"size:255;comment:镜像标签" json:"image_tag"`
-	Status     string    `gorm:"size:50;index;comment:部署状态" json:"status"` // PENDING, BUILDING, PUSHING, DEPLOYING, SUCCESS, FAILED
-	LogPath    string    `gorm:"type:text;comment:日志路径" json:"log_path"`
-	StartedAt  time.Time `json:"started_at"`
-	FinishedAt time.Time `json:"finished_at"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID        uint   `gorm:"primaryKey" json:"id"`
+	ProjectID uint   `gorm:"comment:项目ID" json:"project_id"`
+	EnvID     uint   `gorm:"comment:环境ID" json:"env_id"`
+	GitRef    string `gorm:"size:255;comment:Git引用（分支/标签）" json:"git_ref"`
+	ImageTag  string `gorm:"size:255;comment:镜像标签" json:"image_tag"`
+	// ImageDigest 是权威的镜像标识：按 digest 部署，避免「同名 tag 被重推」导致跑的不是发布的那份代码
+	ImageDigest string    `gorm:"size:128;comment:镜像digest（按 digest 部署）" json:"image_digest"`
+	Status      string    `gorm:"size:50;index;comment:部署状态" json:"status"` // PENDING, BUILDING, PUSHING, DEPLOYING, SUCCESS, FAILED
+	LogPath     string    `gorm:"type:text;comment:日志路径" json:"log_path"`
+	StartedAt   time.Time `json:"started_at"`
+	FinishedAt  time.Time `json:"finished_at"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 
 	// 新增字段
 	K8sClusterID   uint   `gorm:"comment:K8s集群ID" json:"k8s_cluster_id"`

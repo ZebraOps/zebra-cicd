@@ -455,6 +455,20 @@ func (s *DeployService) ProcessDeploymentTask(ctx context.Context, taskID uint) 
 		return fmt.Errorf("harbor image not found: %s/%s:%s", task.HarborProject, task.ImageName, task.ImageTag)
 	}
 
+	// 5.1 解析镜像 digest：按 digest 部署，保证「发布记录」与「实际运行的镜像」一一对应
+	if dg, err := s.harbor.GetImageDigest(task.HarborProject, task.ImageName, task.ImageTag); err != nil {
+		// 取不到不阻断发布，退回 tag 部署（老 registry / 代理剥头 / 权限不足都可能）
+		log.S().Warnf("Task %d: 解析镜像 digest 失败，退回按 tag 部署: %v", taskID, err)
+		s.updateTaskMessage(taskID, fmt.Sprintf("镜像 digest 未取到，按 tag %s 部署", task.ImageTag))
+	} else if dg != "" {
+		task.ImageDigest = dg
+		if err := s.db.Model(&model.DeployTask{}).Where("id = ?", taskID).
+			Update("image_digest", dg).Error; err != nil {
+			log.S().Warnf("Task %d: 保存 digest 失败: %v", taskID, err)
+		}
+		log.S().Infof("Task %d: 镜像 digest = %s（按 digest 部署）", taskID, dg)
+	}
+
 	// 6. 开始部署阶段
 	if s.cancelled(taskID) {
 		return errCancelled
@@ -1085,6 +1099,20 @@ func replaceImageTag(image, tag string) string {
 	return name + ":" + tag
 }
 
+// replaceImageDigest 把镜像引用换成 repo@sha256:... 形式。
+// 镜像名里可能有端口（registry:5000/zebra/api），所以只处理「最后一个 / 之后」的部分，
+// 同时剥掉已有的 tag 与 digest。
+func replaceImageDigest(image, digest string) string {
+	name := image
+	if i := strings.Index(name, "@"); i >= 0 {
+		name = name[:i]
+	}
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	return name + "@" + digest
+}
+
 // applyDeployment 使用 Server-Side Apply 部署 Deployment
 // applyDeployment 正常提交（保留原签名，调用点不用改）
 func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *unstructured.Unstructured, task *model.DeployTask) error {
@@ -1110,10 +1138,15 @@ func (s *DeployService) applyDeploymentWithMode(clientset *kubernetes.Clientset,
 			deployment.Namespace, deployment.Name)
 	}
 
-	// 更新镜像标签
+	// 更新镜像：优先按 digest 下发（repo@sha256:...），拿不到 digest 才退回 tag。
+	// 按 digest 部署的好处：tag 被重推、节点 IfNotPresent 复用旧镜像，都不会让「实际运行的镜像」和发布记录脱节。
 	for i := range deployment.Spec.Template.Spec.Containers {
 		container := &deployment.Spec.Template.Spec.Containers[i]
-		container.Image = replaceImageTag(container.Image, task.ImageTag)
+		if task.ImageDigest != "" {
+			container.Image = replaceImageDigest(container.Image, task.ImageDigest)
+		} else {
+			container.Image = replaceImageTag(container.Image, task.ImageTag)
+		}
 	}
 
 	var replicas int32
