@@ -1139,14 +1139,18 @@ func (s *DeployService) applyDeploymentWithMode(clientset *kubernetes.Clientset,
 			deployment.Namespace, deployment.Name)
 	}
 
-	// 更新镜像：优先按 digest 下发（repo@sha256:...），拿不到 digest 才退回 tag。
-	// 按 digest 部署的好处：tag 被重推、节点 IfNotPresent 复用旧镜像，都不会让「实际运行的镜像」和发布记录脱节。
+	// 更新镜像：按 tag 下发（人一眼能看出是哪次构建的版本）。
+	//
+	// 曾经改成按 digest 下发（repo@sha256:…），一致性最好，但可读性差：
+	// 镜像串里没有构建时间，排障时看不出「这跑的是哪一版」。
+	// 现在的做法是：**用 tag 下发，同时把 digest 记进注解与任务记录**——
+	// 看的是 tag，核对用的是 digest，两者都不丢。
 	for i := range deployment.Spec.Template.Spec.Containers {
 		container := &deployment.Spec.Template.Spec.Containers[i]
-		if task.ImageDigest != "" {
-			container.Image = replaceImageDigest(container.Image, task.ImageDigest)
-		} else {
+		if task.ImageTag != "" {
 			container.Image = replaceImageTag(container.Image, task.ImageTag)
+		} else if task.ImageDigest != "" {
+			container.Image = replaceImageDigest(container.Image, task.ImageDigest)
 		}
 	}
 

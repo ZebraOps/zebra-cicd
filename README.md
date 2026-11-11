@@ -17,7 +17,7 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 
 - **可回滚可取消**：记录版本与改动资源；可回滚到任意历史版本、可取消进行中任务
 - **批量发布**：同一环境多应用串行执行，失败即停或继续可配
 - **可审计**：任务发起人、状态迁移、部署配置变更（含改动后快照）全部落库
-- **按 digest 部署**：构建验证通过后解析镜像 manifest digest，用 `repo@sha256:…` 下发；拿不到 digest 才退回 tag（老 registry／代理剥头／鉴权不足）。这样「发布记录里的镜像」和「Pod 实际运行的镜像」永远一一对应，tag 被重推、节点 `IfNotPresent` 复用旧镜像都不会造成错配
+- **按 tag 下发 + digest 留痕**：部署用的是 `repo:tag`（人一眼看出是哪次构建），同时解析 manifest digest 写进任务记录与 Pod 模板注解（`zebraops.io/image-tag` / `image-digest` / `deployed-at` / `deploy-task`）。看版本用 tag，核对「声明态 = 运行态」用 digest——曾整体改成按 digest 下发，一致性最好但镜像串里看不出构建时间，权衡后改回 tag 下发
 - **代码仓库服务**：配置管理下统一管理 Git 站点（本地/云上），配完可测连通性
 - **WebSocket 日志**：实时推送 Jenkins 构建日志至前端
 - **Nacos 配置中心**：可选集成 Nacos，动态下发数据库连接、Token 等敏感配置

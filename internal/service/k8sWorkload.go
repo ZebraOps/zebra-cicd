@@ -59,8 +59,10 @@ type PodDetail struct {
 	MemBytes   *int64            `json:"mem_bytes,omitempty"`
 	AgeSeconds int64             `json:"age_seconds"`
 	CreatedAt  string            `json:"created_at"`
-	// ImageTag 来自部署时写入的注解 zebraops.io/image-tag（按 digest 部署后镜像串里没有构建时间戳）
-	ImageTag string `json:"image_tag"`
+	// ImageTag / ImageDigest 来自部署时写入的注解（zebraops.io/image-tag、zebraops.io/image-digest）：
+	// 看版本用 tag，核对「声明态=运行态」用 digest
+	ImageTag    string `json:"image_tag"`
+	ImageDigest string `json:"image_digest"`
 }
 
 // ContainerDetail 容器状态
@@ -234,9 +236,10 @@ func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name, key
 		pd := PodDetail{
 			Name: pod.Name, Namespace: pod.Namespace, Status: getPodDetailedStatus(pod),
 			NodeName: pod.Spec.NodeName, PodIP: pod.Status.PodIP, Ready: ready,
-			AgeSeconds: int64(now.Sub(pod.CreationTimestamp.Time).Seconds()),
-			CreatedAt:  pod.CreationTimestamp.Format("2006-01-02 15:04:05"),
-			ImageTag:   pod.Annotations["zebraops.io/image-tag"],
+			AgeSeconds:  int64(now.Sub(pod.CreationTimestamp.Time).Seconds()),
+			CreatedAt:   pod.CreationTimestamp.Format("2006-01-02 15:04:05"),
+			ImageTag:    pod.Annotations["zebraops.io/image-tag"],
+			ImageDigest: pod.Annotations["zebraops.io/image-digest"],
 		}
 		if pod.Status.StartTime != nil {
 			t := pod.Status.StartTime.Time
