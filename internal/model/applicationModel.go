@@ -87,7 +87,10 @@ type ApplicationDeploymentRequest struct {
 	ApplicationID        uint   `gorm:"not null;comment:应用服务ID" json:"application_id"`
 	EnvironmentID        uint   `gorm:"not null;comment:环境ID" json:"environment_id"`
 	PlatformCredentialID *uint  `gorm:"comment:平台凭据ID" json:"platform_credential_id"`
-	BuildSource          string `gorm:"size:50;default:'tag';comment:构建源(tag/branch)" json:"build_source"`
+	// 发布源三选一：tag（手选标签）/ branch（手选分支）/ release（按前缀自动取最新 tag）
+	BuildSource          string `gorm:"size:50;default:'tag';comment:构建源(tag/branch/release)" json:"build_source"`
+	// ReleasePrefix 只在 build_source=release 时有意义：如 "v1." → 取 v1. 开头里最新的那个 tag
+	ReleasePrefix        string `gorm:"size:100;comment:release 源匹配的 tag 前缀" json:"release_prefix"`
 	Description          string `gorm:"type:text;comment:描述" json:"description"`
 	BuildTemplateID      *uint  `gorm:"comment:构建模板ID" json:"build_template_id"`
 	DeploymentTemplateID *uint  `gorm:"comment:部署模板ID" json:"deployment_template_id"`

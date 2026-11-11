@@ -72,6 +72,15 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	if req.DeploymentName == "" {
 		req.DeploymentName = pre.DeploymentName
 	}
+	if req.GitRef == "" && service.NormalizeBuildSource(pre.BuildSource) == "release" {
+		// 发布源是 release：按配置里的前缀自动取最新 tag，用户不用每次手选
+		tag, err := svc.LatestTagByPrefix(pre.RepoID, pre.ReleasePrefix)
+		if err != nil {
+			types.Error(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.GitRef = tag
+	}
 	if req.GitRef == "" {
 		req.GitRef = "main"
 	}

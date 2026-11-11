@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 )
@@ -28,17 +29,32 @@ func (s *DeployService) GitRefsForApplication(appID, envID uint, kind, search st
 		return "", nil, fmt.Errorf("仓库「%s」还没有关联代码仓库站点，请先在「项目管理」里从代码仓库导入或同步一次", repo.CName)
 	}
 
-	if kind == "" {
-		kind = pre.BuildSource
+	// 注意顺序：先判断「调用方没传」，再归一化。反过来的话空串会被归成 tag，
+	// 就永远走不到「按部署配置的发布源」这条分支（实测：配了 release 仍返回全部 tag）。
+	if strings.TrimSpace(kind) == "" {
+		kind = NormalizeBuildSource(pre.BuildSource)
+	} else {
+		kind = NormalizeBuildSource(kind)
 	}
-	if kind != "tag" {
-		kind = "branch"
+	// release 源本质是「带前缀的 tag 列表」：给前端的仍然是 tag 列表，只是按前缀过滤
+	listKind := kind
+	if listKind == "release" {
+		listKind = "tag"
 	}
 
 	svc := NewGitServerService(s.db)
-	refs, err := svc.ListRefs(repo.GitServerID, repo.ExternalPath, kind, search)
+	refs, err := svc.ListRefs(repo.GitServerID, repo.ExternalPath, listKind, search)
 	if err != nil {
 		return kind, nil, err
+	}
+	if kind == "release" && pre.ReleasePrefix != "" {
+		kept := make([]GitRef, 0, len(refs))
+		for _, r := range refs {
+			if strings.HasPrefix(r.Name, pre.ReleasePrefix) {
+				kept = append(kept, r)
+			}
+		}
+		refs = kept
 	}
 	return kind, refs, nil
 }

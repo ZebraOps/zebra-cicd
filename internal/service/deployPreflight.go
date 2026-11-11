@@ -23,6 +23,8 @@ type DeployPreflight struct {
 	// ConfigID=0 表示这个应用在这个环境下还没配部署配置
 	ConfigID    uint   `json:"config_id"`
 	BuildSource string `json:"build_source"`
+	// ReleasePrefix 只在 build_source=release 时非空：发布时按它自动取最新 tag
+	ReleasePrefix string `json:"release_prefix"`
 
 	BuildTemplateID   uint   `json:"build_template_id"`
 	BuildTemplateName string `json:"build_template_name"`
@@ -139,6 +141,7 @@ func (s *DeployService) ResolvePreflight(appID, envID uint) (*DeployPreflight, e
 	} else {
 		pre.ConfigID = cfg.ID
 		pre.BuildSource = cfg.BuildSource
+		pre.ReleasePrefix = cfg.ReleasePrefix
 		pre.K8sNamespace = cfg.K8sNamespace
 		if cfg.K8sClusterID != nil && *cfg.K8sClusterID > 0 {
 			pre.K8sClusterID = *cfg.K8sClusterID

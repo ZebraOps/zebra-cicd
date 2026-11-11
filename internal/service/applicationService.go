@@ -154,6 +154,13 @@ func (s *ApplicationService) DeleteApplication(id uint) error {
 
 // CreateApplicationDeployment 创建应用部署配置
 func (s *ApplicationService) CreateApplicationDeployment(req *model.ApplicationDeploymentRequest, operator string) (*model.ApplicationDeployment, error) {
+	// 发布源三选一；release 必须带前缀（前缀为空时发布阶段拿不到 tag）
+	if err := ValidateBuildSource(req.BuildSource, req.ReleasePrefix); err != nil {
+		return nil, err
+	}
+	if req.BuildSource != "" {
+		req.BuildSource = NormalizeBuildSource(req.BuildSource)
+	}
 	// 验证应用服务是否存在
 	var app model.Application
 	if err := s.db.First(&app, req.ApplicationID).Error; err != nil {
@@ -286,6 +293,7 @@ func (s *ApplicationService) CopyApplicationDeployment(id uint, targetEnvIDs []u
 				EnvironmentID:        envID,
 				PlatformCredentialID: src.PlatformCredentialID,
 				BuildSource:          src.BuildSource,
+				ReleasePrefix:        src.ReleasePrefix,
 				Description:          rewriteEnvPrefix(src.Description, srcEnvName, env.Name),
 				BuildTemplateID:      src.BuildTemplateID,
 				DeploymentTemplateID: src.DeploymentTemplateID,
@@ -308,6 +316,12 @@ func (s *ApplicationService) CopyApplicationDeployment(id uint, targetEnvIDs []u
 
 // UpdateApplicationDeployment 更新应用部署配置
 func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.ApplicationDeploymentRequest, operator string) (*model.ApplicationDeployment, error) {
+	if err := ValidateBuildSource(req.BuildSource, req.ReleasePrefix); err != nil {
+		return nil, err
+	}
+	if req.BuildSource != "" {
+		req.BuildSource = NormalizeBuildSource(req.BuildSource)
+	}
 	// 获取现有部署配置
 	existingDeployment, err := s.deployRepo.GetByID(id)
 	if err != nil {
@@ -376,6 +390,8 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 	if req.BuildSource != "" {
 		existingDeployment.BuildSource = req.BuildSource
 	}
+	// release 前缀无条件赋值：清空表示「不再按前缀自动取 tag」
+	existingDeployment.ReleasePrefix = req.ReleasePrefix
 	existingDeployment.PlatformCredentialID = req.PlatformCredentialID
 	existingDeployment.K8sClusterID = req.K8sClusterID
 	existingDeployment.K8sNamespace = req.K8sNamespace

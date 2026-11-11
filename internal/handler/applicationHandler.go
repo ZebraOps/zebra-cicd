@@ -178,6 +178,7 @@ func (r *ApplicationDeploymentRepository) Update(deployment *model.ApplicationDe
 			"environment_id":           deployment.EnvironmentID,
 			"description":              deployment.Description,
 			"build_source":             deployment.BuildSource,
+			"release_prefix":           deployment.ReleasePrefix,
 			"build_template_id":        deployment.BuildTemplateID,
 			"deployment_template_id":   deployment.DeploymentTemplateID,
 			"platform_credential_id":   deployment.PlatformCredentialID,
