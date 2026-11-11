@@ -76,12 +76,22 @@ func (s *ApplicationService) GetApplicationByID(id uint) (*model.Application, er
 
 // ListApplicationsByRepoID 根据仓库ID获取应用服务列表
 func (s *ApplicationService) ListApplicationsByRepoID(repoID uint) ([]model.ApplicationResponse, error) {
-	return s.appRepo.GetApplicationsWithDeploymentCount(repoID)
+	apps, err := s.appRepo.GetApplicationsWithDeploymentCount(repoID)
+	if err != nil {
+		return nil, err
+	}
+	s.attachPublishBlockers(apps)
+	return apps, nil
 }
 
 // ListAllApplications 全部应用服务（发布任务页筛选用，不按仓库过滤）
 func (s *ApplicationService) ListAllApplications() ([]model.ApplicationResponse, error) {
-	return s.appRepo.GetAllApplicationsWithDeploymentCount()
+	apps, err := s.appRepo.GetAllApplicationsWithDeploymentCount()
+	if err != nil {
+		return nil, err
+	}
+	s.attachPublishBlockers(apps)
+	return apps, nil
 }
 
 // UpdateApplication 更新应用服务
@@ -420,4 +430,51 @@ func rewriteEnvPrefix(desc, srcEnv, dstEnv string) string {
 		return strings.TrimSpace(desc + "（复制自" + srcEnv + "）")
 	}
 	return desc
+}
+
+// attachPublishBlockers 给每个应用算出「为什么发不出去」。
+//
+// 只做静态字段检查（仓库有没有绑模板、应用有没有 Harbor 项目/镜像名），不解析环境——
+// 环境相关的缺项（比如某环境没配部署配置）在 preflight 里看，避免列表页 N 个应用 × M 个环境地查库。
+func (s *ApplicationService) attachPublishBlockers(apps []model.ApplicationResponse) {
+	if len(apps) == 0 {
+		return
+	}
+	repoIDs := make([]uint, 0, len(apps))
+	for _, a := range apps {
+		repoIDs = append(repoIDs, a.RepoID)
+	}
+	buildOK := map[uint]bool{}
+	deployOK := map[uint]bool{}
+	var rows []struct {
+		RepoID uint
+		N      int64
+	}
+	s.db.Table("repo_templates").Select("repo_id, count(*) as n").Where("repo_id IN ?", repoIDs).Group("repo_id").Scan(&rows)
+	for _, r := range rows {
+		buildOK[r.RepoID] = r.N > 0
+	}
+	rows = nil
+	s.db.Table("repo_deployment_templates").Select("repo_id, count(*) as n").Where("repo_id IN ?", repoIDs).Group("repo_id").Scan(&rows)
+	for _, r := range rows {
+		deployOK[r.RepoID] = r.N > 0
+	}
+
+	for i := range apps {
+		a := &apps[i]
+		b := []string{}
+		if !buildOK[a.RepoID] {
+			b = append(b, "仓库未绑定构建模板（Jenkins 构建无从触发）")
+		}
+		if !deployOK[a.RepoID] {
+			b = append(b, "仓库未绑定部署模板（无法生成 K8s 清单）")
+		}
+		if a.HarborProject == "" {
+			b = append(b, "未配置 Harbor 项目")
+		}
+		if a.ImageName == "" {
+			b = append(b, "未配置镜像名称")
+		}
+		a.PublishBlockers = b
+	}
 }

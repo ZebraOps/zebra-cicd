@@ -40,6 +40,9 @@ type ApplicationResponse struct {
 	CreatedAt                 timeutil.JSONTime `gorm:"comment:创建时间" json:"created_at"`
 	UpdatedAt                 timeutil.JSONTime `gorm:"comment:更新时间" json:"updated_at"`
 	DeploymentCount           int64             `json:"deployment_count"` // 部署配置数量
+	// PublishBlockers 发布前置阻断项（仓库没模板 / 没 Harbor 项目 / 没镜像名）。
+	// 列表直接给出，用户在点「发布」之前就能看到为什么发不出去。
+	PublishBlockers []string `gorm:"-" json:"publish_blockers"`
 }
 
 // Application 应用服务表
