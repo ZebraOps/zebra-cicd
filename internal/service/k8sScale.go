@@ -8,7 +8,9 @@ import (
 	"time"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // HPAItem 自动伸缩配置
@@ -23,7 +25,10 @@ type HPAItem struct {
 	DesiredReplicas int32    `json:"desired_replicas"`
 	Metrics         []string `json:"metrics"`    // 例如 cpu 45%/70%
 	Conditions      []string `json:"conditions"` // AbleToScale / ScalingActive 的状态
-	Age             string   `json:"age"`
+	// Diagnosis 扩不上去的原因（人话）。模型回答「为什么没扩容」直接读它，
+	// 不用自己去拼 conditions + 资源 requests。
+	Diagnosis []string `json:"diagnosis"`
+	Age       string   `json:"age"`
 }
 
 // ScaleResult 一次扩缩容的结果
@@ -62,7 +67,7 @@ func (s *K8SService) ListHPAs(clusterID uint, namespace string) ([]HPAItem, erro
 			TargetKind: h.Spec.ScaleTargetRef.Kind, TargetName: h.Spec.ScaleTargetRef.Name,
 			MinReplicas: min, MaxReplicas: h.Spec.MaxReplicas,
 			CurrentReplicas: h.Status.CurrentReplicas, DesiredReplicas: h.Status.DesiredReplicas,
-			Metrics: hpaMetrics(h), Conditions: hpaConditions(h),
+			Metrics: hpaMetrics(h), Conditions: hpaConditions(h), Diagnosis: hpaDiagnosis(h, cs),
 			Age: formatAge(now.Sub(h.CreationTimestamp.Time)),
 		})
 	}
@@ -183,4 +188,41 @@ func (s *K8SService) ScaleWorkload(clusterID uint, namespace, kind, name string,
 		res.Message = fmt.Sprintf("副本数 %d → %d", res.Previous, replicas)
 	}
 	return res, nil
+}
+
+// hpaDiagnosis 把「为什么扩不上去」翻译成人话。
+// 常见三类：① 目标工作负载没设 requests，算不出利用率；
+// ② ScalingActive 为 False（可能是 metrics 缺失/不可用）；③ 已经到最大副本数。
+func hpaDiagnosis(h *autoscalingv2.HorizontalPodAutoscaler, cs kubernetes.Interface) []string {
+	out := []string{}
+	for _, c := range h.Status.Conditions {
+		if c.Status == corev1.ConditionFalse && (c.Type == "ScalingActive" || c.Type == "AbleToScale") {
+			out = append(out, fmt.Sprintf("%s=false：%s", c.Type, c.Message))
+		}
+	}
+	// 指标读不到（status 里没有 currentMetrics）也算一种原因
+	if len(h.Status.CurrentMetrics) == 0 {
+		out = append(out, "读不到当前指标：metrics-server 未就绪，或目标 Pod 没有可用采样")
+	}
+	// 目标工作负载缺 requests：HPA 按「利用率」扩容时算不出百分比
+	if h.Spec.ScaleTargetRef.Kind == "Deployment" {
+		if d, err := cs.AppsV1().Deployments(h.Namespace).Get(context.Background(), h.Spec.ScaleTargetRef.Name, metav1.GetOptions{}); err == nil {
+			var missing []string
+			for _, c := range d.Spec.Template.Spec.Containers {
+				if _, ok := c.Resources.Requests[corev1.ResourceCPU]; !ok {
+					missing = append(missing, c.Name+"(cpu)")
+				}
+			}
+			if len(missing) > 0 {
+				out = append(out, fmt.Sprintf("目标工作负载没有设置 CPU request（%s），按利用率扩容算不出来——补上 requests 才能扩", strings.Join(missing, ", ")))
+			}
+		}
+	}
+	if h.Status.DesiredReplicas >= h.Spec.MaxReplicas && h.Spec.MaxReplicas > 0 {
+		out = append(out, fmt.Sprintf("已达到最大副本数 %d，要再扩得先调高 maxReplicas", h.Spec.MaxReplicas))
+	}
+	if len(out) == 0 {
+		out = append(out, "无异常：指标正常，未触发扩容阈值")
+	}
+	return out
 }

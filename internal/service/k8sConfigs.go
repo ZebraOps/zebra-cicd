@@ -180,7 +180,7 @@ func (s *K8SService) GetSecret(clusterID uint, namespace, name string) (*SecretD
 }
 
 // ListPVCs 存储卷声明列表
-func (s *K8SService) ListPVCs(clusterID uint, namespace string) ([]PVCItem, error) {
+func (s *K8SService) ListPVCs(clusterID uint, namespace, status string) ([]PVCItem, error) {
 	cs, err := s.clientset(clusterID)
 	if err != nil {
 		return nil, err
@@ -210,6 +210,23 @@ func (s *K8SService) ListPVCs(clusterID uint, namespace string) ([]PVCItem, erro
 			Capacity: capacity, StorageClass: sc, AccessModes: modes, VolumeName: p.Spec.VolumeName,
 			Age: formatAge(now.Sub(p.CreationTimestamp.Time)),
 		})
+	}
+	// 按状态过滤：问「哪些 PVC 没绑上」直接用 status=Pending（含 Lost），
+	// 不用把全部 PVC 拉下来自己筛。
+	if status != "" {
+		keep := make([]PVCItem, 0, len(out))
+		for _, it := range out {
+			if status == "unbound" {
+				if it.Status == "Pending" || it.Status == "Lost" {
+					keep = append(keep, it)
+				}
+				continue
+			}
+			if it.Status == status {
+				keep = append(keep, it)
+			}
+		}
+		out = keep
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil

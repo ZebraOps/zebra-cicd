@@ -121,7 +121,14 @@ func (s *K8SService) GetClusterOverview(clusterID uint) (*ClusterOverview, error
 	}
 
 	// 节点：容量 + 已分配（sum of pod requests）
-	if nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{}); err == nil {
+	if nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{}); err != nil {
+		// 连得上 API 但读不到节点（凭据失效 / 网络半通 / 超时）：
+		// 之前这里被 err == nil 吞掉，结果「不可达」被显示成 Healthy 或 Empty，多集群摘要会误判。
+		out.Status = "Unreachable"
+		out.Load = OverviewLoad{Available: false, Unavailable: err.Error()}
+		out.CollectedAt = time.Now().Format("2006-01-02 15:04:05")
+		return out, nil
+	} else {
 		out.Nodes.Total = len(nodes.Items)
 		for i := range nodes.Items {
 			n := &nodes.Items[i]
@@ -236,6 +243,11 @@ func (s *K8SService) GetClusterOverview(clusterID uint) (*ClusterOverview, error
 
 	if out.Nodes.Ready < out.Nodes.Total || out.Pods.Failed > 0 {
 		out.Status = "Degraded"
+	}
+	// 0 个节点不是「健康」：要么凭据失效、要么连的是空集群。
+	// 之前这里显示 Healthy，导致多集群摘要里两个空集群看起来都正常，容易误判。
+	if out.Nodes.Total == 0 {
+		out.Status = "Empty"
 	}
 
 	// 实际用量（metrics-server）；没有就标记不可用，绝不显示 0
@@ -370,4 +382,59 @@ func (s *K8SService) overviewCfg(clusterID uint) (*rest.Config, error) {
 	}
 	cfg.Timeout = 5 * time.Second
 	return cfg, nil
+}
+
+// ClusterHealth 多集群健康摘要：一行一个集群，问「哪个集群有问题」直接读它，
+// 不用逐个集群拉 overview 再自己比。
+type ClusterHealth struct {
+	ID          uint   `json:"id"`
+	Name        string `json:"name"`
+	Vendor      string `json:"vendor"`            // 云厂商（kind / 阿里云 / 自建…）
+	Environment string `json:"environment"`       // 所属环境（Test / Prod…）
+	Version     string `json:"version,omitempty"` // 连上时才有 k8s 版本
+	Status      string `json:"status"`            // Healthy / Degraded / Empty / Unreachable
+	Reachable   bool   `json:"reachable"`         // 连不上时 false，其余字段为 0
+	Error       string `json:"error,omitempty"`
+
+	NodesReady        int `json:"nodes_ready"`
+	NodesTotal        int `json:"nodes_total"`
+	PodsRunning       int `json:"pods_running"`
+	PodsTotal         int `json:"pods_total"`
+	WorkloadsDegraded int `json:"workloads_degraded"`
+	WorkloadsDown     int `json:"workloads_down"`
+
+	CPUAllocPercent float64 `json:"cpu_alloc_percent"` // 已分配 / 可分配
+	MemAllocPercent float64 `json:"mem_alloc_percent"`
+}
+
+// ListClusterHealth 汇总所有已登记集群的健康状况。
+// 单个集群连不上不影响其它集群（错误只记在该行）。
+func (s *K8SService) ListClusterHealth() ([]ClusterHealth, error) {
+	clusters, err := s.clusterRepo.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ClusterHealth, 0, len(clusters))
+	for i := range clusters {
+		c := &clusters[i]
+		h := ClusterHealth{ID: c.ID, Name: c.Name, Vendor: c.Vendor, Environment: c.Environment, Status: "Unreachable"}
+		ov, err := s.GetClusterOverview(c.ID)
+		if err != nil {
+			h.Error = err.Error()
+			out = append(out, h)
+			continue
+		}
+		h.Status = ov.Status
+		h.Version = ov.Version
+		h.Reachable = ov.Status != "Unreachable"
+		if !h.Reachable {
+			h.Error = ov.Load.Unavailable
+		}
+		h.NodesReady, h.NodesTotal = ov.Nodes.Ready, ov.Nodes.Total
+		h.PodsRunning, h.PodsTotal = ov.Pods.Running, ov.Pods.Total
+		h.WorkloadsDegraded, h.WorkloadsDown = ov.Workloads.Degraded, ov.Workloads.Down
+		h.CPUAllocPercent, h.MemAllocPercent = ov.Nodes.CPUPercent, ov.Nodes.MemPercent
+		out = append(out, h)
+	}
+	return out, nil
 }

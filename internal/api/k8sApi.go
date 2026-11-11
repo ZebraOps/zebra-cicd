@@ -309,6 +309,16 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				ListClustersHandler(c, svc)
 			})
 
+			// 多集群健康摘要：一行一个集群（问「哪个集群有问题」不用逐个拉 overview）
+			clusters.GET("/health", func(c *gin.Context) {
+				list, err := svc.ListClusterHealth()
+				if err != nil {
+					c.JSON(200, gin.H{"code": 500, "message": err.Error()})
+					return
+				}
+				c.JSON(200, gin.H{"code": 200, "message": "success", "data": list})
+			})
+
 			// 根据ID获取集群
 			clusters.GET("/:id", func(c *gin.Context) {
 				GetClusterByIDHandler(c, svc)
@@ -627,7 +637,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					types.Error(c, http.StatusBadRequest, "invalid id format")
 					return
 				}
-				list, err := svc.ListPVCs(uint(id), c.Query("namespace"))
+				list, err := svc.ListPVCs(uint(id), c.Query("namespace"), c.Query("status"))
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return
