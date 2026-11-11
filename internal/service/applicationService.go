@@ -379,6 +379,8 @@ func (s *ApplicationService) UpdateApplicationDeployment(id uint, req *model.App
 	// 开关必须无条件赋值：false 是合法取值（= 关掉），不能用「有值才覆盖」的写法
 	existingDeployment.HealthCheckAllPods = req.HealthCheckAllPods
 	existingDeployment.AutoRollbackOnFailure = req.AutoRollbackOnFailure
+	// 环境级参数覆盖：空串表示清空覆盖（回到参数模板的值）
+	existingDeployment.ParamsOverride = req.ParamsOverride
 
 	if err := s.deployRepo.Update(existingDeployment); err != nil {
 		return nil, err

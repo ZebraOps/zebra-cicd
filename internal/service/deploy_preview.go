@@ -24,6 +24,10 @@ type PreviewRequest struct {
 type PreviewResult struct {
 	Changes  []ResourceChange `json:"changes"`
 	Warnings []string         `json:"warnings"`
+	// Manifest 渲染后的最终 YAML：改模板前先看这个，比等发布失败再回滚便宜得多
+	Manifest string `json:"manifest"`
+	// Unresolved 没有值的占位符（模板里写了但变量表里没有）
+	Unresolved []string `json:"unresolved"`
 	// 预览用的 tag（留空时是占位值 preview）
 	PrerenderedTag string `json:"preview_tag"`
 }
@@ -95,13 +99,23 @@ func (s *DeployService) PreviewDeployment(req PreviewRequest) (*PreviewResult, e
 		task.ImageTag = req.ImageTag
 	}
 
-	rendered := s.renderTemplate(tpl.Content, task)
+	// 与真实发布同一条渲染路径（v2 引擎），只是把 tag 换成 preview
+	renderedRaw, unresolved := RenderTemplate(s.normalizeTemplateNewlines(tpl.Content), s.BuildDeployVars(task))
+	rendered := renderedRaw
 	clientset, err := s.getK8sClientByCluster(cluster)
 	if err != nil {
 		return nil, fmt.Errorf("连不上集群 %s: %w", cluster.Name, err)
 	}
 
-	result := &PreviewResult{Changes: []ResourceChange{}, Warnings: []string{}, PrerenderedTag: task.ImageTag}
+	result := &PreviewResult{
+		Changes: []ResourceChange{}, Warnings: []string{}, PrerenderedTag: task.ImageTag,
+		Manifest: rendered, Unresolved: unresolved,
+	}
+	if len(unresolved) > 0 {
+		result.Warnings = append(result.Warnings,
+			fmt.Sprintf("模板里有 %d 个占位符没有值：%s（发布会原样留下 {{X}}，集群会拒绝）",
+				len(unresolved), strings.Join(unresolved, ", ")))
+	}
 
 	for _, doc := range strings.Split(rendered, "---") {
 		if strings.TrimSpace(doc) == "" {

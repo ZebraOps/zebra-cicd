@@ -146,6 +146,7 @@ func main() {
 		&model.Application{}, // 添加新的模型
 		&model.ApplicationDeployment{},
 		&model.ApplicationDeploymentHistory{},
+		&model.ParamTemplate{},
 		&model.GitServer{},
 		&model.Language{},
 		&model.DeployTaskEvent{}, // 状态迁移时间线
@@ -224,6 +225,9 @@ func main() {
 	api.RegisterDeployRoutes(r, deploySvc)
 	api.RegisterDeployStatsRoutes(r, service.NewDeployStatService(db))
 	api.RegisterRepoRoutes(r, repoSvc, buildTemplateSvc)
+	// 参数模板：部署/构建模板里 {{KEY}} 的取值来源
+	paramTemplateSvc := service.NewParamTemplateService(db)
+	api.RegisterParamTemplateRoutes(r, paramTemplateSvc)
 	api.RegisterTemplateRoutes(r, buildTemplateSvc)
 
 	// 环境相关

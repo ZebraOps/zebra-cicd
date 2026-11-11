@@ -69,14 +69,29 @@ func normalizeTemplateContentForValidation(content string) string {
 	normalized = strings.ReplaceAll(normalized, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 
-	// 替换值刻意选「非数字、非空、无特殊字符」的短字符串：
-	// 占位符无论有没有被引号包着，替换后都还是合法的 YAML 字符串。
-	return strings.NewReplacer(
-		"{{IMAGE_TAG}}", "v0",
-		"{{NAMESPACE}}", "default",
-		"{{PROJECT_NAME}}", "app",
-		"{{ENV_NAME}}", "env-0",
-	).Replace(normalized)
+	// 已知占位符给「像真值」的样本：数字型给 1，字符串型给短词。
+	// 只写 4 个的时代已经过去了——参数模板里的 {{REPLICAS}}/{{SERVICE_PORT}} 也得能存。
+	known := map[string]string{
+		"IMAGE_TAG": "v0", "IMAGE_DIGEST": "sha256:0", "NAMESPACE": "default",
+		"PROJECT_NAME": "app", "PROJECT_CODE": "app", "PROJECT_CNAME": "app",
+		"APP_NAME": "app", "APP_CODE": "app", "APP_CNAME": "app",
+		"ENV_NAME": "env-0", "ENV_ID": "0", "CLUSTER_NAME": "cluster",
+		"REGISTRY": "registry.local", "HARBOR_PROJECT": "proj", "IMAGE_NAME": "img",
+		"IMAGE_REPO": "registry.local/proj/img", "DEPLOYMENT_NAME": "app",
+		"HEALTH_TYPE": "http", "HEALTH_PATH": "/health", "BUILD_PATH": ".",
+		// 数字型：不能加引号，否则 containerPort/replicas 会被判成字符串
+		"REPLICAS": "1", "SERVICE_PORT": "8000", "HPA_MIN": "1", "HPA_MAX": "3",
+		"HPA_CPU_TARGET": "70", "INITIAL_DELAY": "5", "TIMEOUT_SECONDS": "10",
+		// 资源量：必须符合 k8s quantity 正则，否则校验直接判非法
+		"CPU_REQUEST": "100m", "CPU_LIMIT": "200m", "MEM_REQUEST": "128Mi", "MEM_LIMIT": "256Mi",
+		"DEPLOY_TASK_ID": "0",
+	}
+	for k, v := range known {
+		normalized = strings.ReplaceAll(normalized, "{{"+k+"}}", v)
+	}
+	// 剩下的未知占位符（任意参数模板自定义键）统一替换成短词，
+	// 保证「模板能存」和「校验能跑」；是否真有值由渲染预览负责报未解析。
+	return placeholderRe.ReplaceAllString(normalized, "x")
 }
 
 // validateDeploymentSelector 校验 Deployment 的选择器可用性：

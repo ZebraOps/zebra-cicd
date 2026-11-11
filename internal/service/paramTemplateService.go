@@ -1,0 +1,218 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"gorm.io/gorm"
+)
+
+// 参数模板：一组可复用的键值，模板本体只写 {{KEY}}。
+//
+// 取值优先级（低 → 高）：
+//  1. 项目默认参数模板（repos.deployment_param_template_id）
+//  2. 应用参数模板（applications.deployment_param_template_id）
+//  3. 环境级覆盖（application_deployments.params_override，只写要改的键）
+//
+// 内置变量（项目/应用/环境/镜像/tag 等）优先级最高，参数模板不能覆盖它们——
+// 否则有人写个 REPLICAS 之外的 IMAGE_TAG 就能把发布指到别的镜像。
+func (s *DeployService) deploymentParams(repoID, appID, envID uint) map[string]string {
+	out := map[string]string{}
+
+	apply := func(tplID *uint) {
+		if tplID == nil || *tplID == 0 {
+			return
+		}
+		var tpl model.ParamTemplate
+		if err := s.db.First(&tpl, *tplID).Error; err != nil {
+			return
+		}
+		var items []model.ParamItem
+		if err := json.Unmarshal([]byte(tpl.ItemsJSON), &items); err != nil {
+			return
+		}
+		for _, it := range items {
+			if strings.TrimSpace(it.Key) == "" {
+				continue
+			}
+			out[strings.ToUpper(strings.TrimSpace(it.Key))] = it.Default
+		}
+	}
+
+	// 1) 项目默认
+	if repoID > 0 {
+		var repo model.Repo
+		if err := s.db.First(&repo, repoID).Error; err == nil {
+			apply(repo.DeploymentParamTemplateID)
+		}
+	}
+	// 2) 应用
+	if appID > 0 {
+		var app model.Application
+		if err := s.db.First(&app, appID).Error; err == nil {
+			apply(app.DeploymentParamTemplateID)
+		}
+	}
+	// 3) 环境覆盖
+	if appID > 0 && envID > 0 {
+		var cfg model.ApplicationDeployment
+		if err := s.db.Where("application_id = ? AND environment_id = ?", appID, envID).First(&cfg).Error; err == nil {
+			if strings.TrimSpace(cfg.ParamsOverride) != "" {
+				var ov map[string]string
+				if err := json.Unmarshal([]byte(cfg.ParamsOverride), &ov); err == nil {
+					for k, v := range ov {
+						out[strings.ToUpper(strings.TrimSpace(k))] = v
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// ParamTemplateService 参数模板 CRUD
+type ParamTemplateService struct {
+	db *gorm.DB
+}
+
+func NewParamTemplateService(db *gorm.DB) *ParamTemplateService {
+	return &ParamTemplateService{db: db}
+}
+
+type ParamTemplateRequest struct {
+	Name        string            `json:"name"`
+	Kind        string            `json:"kind"` // build / deployment
+	Description string            `json:"description"`
+	Items       []model.ParamItem `json:"items"`
+	Operator    string            `json:"-"`
+}
+
+type ParamTemplateResp struct {
+	model.ParamTemplate
+	Items []model.ParamItem `json:"items"`
+}
+
+func (s *ParamTemplateService) List(kind string) ([]ParamTemplateResp, error) {
+	var rows []model.ParamTemplate
+	q := s.db.Order("kind, id")
+	if kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]ParamTemplateResp, 0, len(rows))
+	for i := range rows {
+		var items []model.ParamItem
+		_ = json.Unmarshal([]byte(rows[i].ItemsJSON), &items)
+		out = append(out, ParamTemplateResp{ParamTemplate: rows[i], Items: items})
+	}
+	return out, nil
+}
+
+func (s *ParamTemplateService) Get(id uint) (*ParamTemplateResp, error) {
+	var row model.ParamTemplate
+	if err := s.db.First(&row, id).Error; err != nil {
+		return nil, fmt.Errorf("参数模板不存在")
+	}
+	var items []model.ParamItem
+	_ = json.Unmarshal([]byte(row.ItemsJSON), &items)
+	return &ParamTemplateResp{ParamTemplate: row, Items: items}, nil
+}
+
+func (s *ParamTemplateService) Create(req ParamTemplateRequest) (*ParamTemplateResp, error) {
+	if strings.TrimSpace(req.Name) == "" {
+		return nil, fmt.Errorf("参数模板名必填")
+	}
+	if req.Kind != "build" && req.Kind != "deployment" {
+		return nil, fmt.Errorf("kind 只能是 build 或 deployment")
+	}
+	if err := validateParamItems(req.Items); err != nil {
+		return nil, err
+	}
+	items, _ := json.Marshal(req.Items)
+	row := &model.ParamTemplate{
+		Name: req.Name, Kind: req.Kind, Description: req.Description,
+		ItemsJSON: string(items), Creator: req.Operator, Updater: req.Operator,
+	}
+	if err := s.db.Create(row).Error; err != nil {
+		return nil, err
+	}
+	return s.Get(row.ID)
+}
+
+func (s *ParamTemplateService) Update(id uint, req ParamTemplateRequest) (*ParamTemplateResp, error) {
+	var row model.ParamTemplate
+	if err := s.db.First(&row, id).Error; err != nil {
+		return nil, fmt.Errorf("参数模板不存在")
+	}
+	if err := validateParamItems(req.Items); err != nil {
+		return nil, err
+	}
+	items, _ := json.Marshal(req.Items)
+	if req.Name != "" {
+		row.Name = req.Name
+	}
+	row.Description = req.Description
+	row.ItemsJSON = string(items)
+	row.Updater = req.Operator
+	if err := s.db.Save(&row).Error; err != nil {
+		return nil, err
+	}
+	return s.Get(row.ID)
+}
+
+func (s *ParamTemplateService) Delete(id uint) error {
+	// 被项目/应用引用时不允许删：否则那些项目的发布参数会突然全部落空
+	var repoCount, appCount int64
+	s.db.Model(&model.Repo{}).Where("deployment_param_template_id = ? OR build_param_template_id = ?", id, id).Count(&repoCount)
+	s.db.Model(&model.Application{}).Where("deployment_param_template_id = ? OR build_param_template_id = ?", id, id).Count(&appCount)
+	if repoCount+appCount > 0 {
+		return fmt.Errorf("还有 %d 个项目 / %d 个应用在用这个参数模板，先解除绑定", repoCount, appCount)
+	}
+	return s.db.Delete(&model.ParamTemplate{}, id).Error
+}
+
+// validateParamItems 参数项的静态校验：
+// 键名要能当占位符用（大写字母/数字/下划线），且不能和内置变量重名（内置优先，写了也没用，容易误导）。
+func validateParamItems(items []model.ParamItem) error {
+	builtin := map[string]bool{
+		"PROJECT_NAME": true, "PROJECT_CODE": true, "PROJECT_CNAME": true, "PROJECT_REPO_URL": true,
+		"APP_NAME": true, "APP_CODE": true, "APP_CNAME": true, "ENV_NAME": true, "ENV_ID": true,
+		"NAMESPACE": true, "CLUSTER_NAME": true, "REGISTRY": true, "HARBOR_PROJECT": true,
+		"IMAGE_NAME": true, "IMAGE_REPO": true, "IMAGE_TAG": true, "IMAGE_DIGEST": true,
+		"DEPLOY_TASK_ID": true, "DEPLOYED_AT": true, "BRANCH": true, "DEPLOYMENT_NAME": true,
+	}
+	for _, it := range items {
+		k := strings.ToUpper(strings.TrimSpace(it.Key))
+		if k == "" {
+			return fmt.Errorf("参数项缺少 key")
+		}
+		if !placeholderKeyOK(k) {
+			return fmt.Errorf("参数 key「%s」不合法：只能大写字母、数字、下划线", it.Key)
+		}
+		if builtin[k] {
+			return fmt.Errorf("参数 key「%s」和内置变量重名，内置变量优先级更高，写了不会生效", it.Key)
+		}
+		if it.Type != "" && it.Type != "string" && it.Type != "number" && it.Type != "bool" {
+			return fmt.Errorf("参数「%s」的类型只能是 string/number/bool", it.Key)
+		}
+	}
+	return nil
+}
+
+func placeholderKeyOK(k string) bool {
+	if k == "" {
+		return false
+	}
+	for _, r := range k {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}

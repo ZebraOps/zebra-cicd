@@ -194,6 +194,14 @@ func UpdateRepoHandler(c *gin.Context, svc *service.RepoService) {
 	if req.RepoBuildPath != "" {
 		existingRepo.RepoBuildPath = req.RepoBuildPath
 	}
+	// 项目默认模板 / 参数档：前端可能显式清空（置 null），所以用指针只要非 nil 就写
+	if req.DefaultBranch != "" {
+		existingRepo.DefaultBranch = req.DefaultBranch
+	}
+	existingRepo.BuildTemplateID = req.BuildTemplateID
+	existingRepo.DeploymentTemplateID = req.DeploymentTemplateID
+	existingRepo.BuildParamTemplateID = req.BuildParamTemplateID
+	existingRepo.DeploymentParamTemplateID = req.DeploymentParamTemplateID
 
 	if err := svc.UpdateRepo(existingRepo); err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())

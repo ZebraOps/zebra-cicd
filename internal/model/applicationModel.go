@@ -21,22 +21,28 @@ type ApplicationRequest struct {
 	// 每个应用其实固定不变——放到应用上，发布时自动带出，才不会填错。
 	ImageName     string `gorm:"size:255;comment:镜像名称" json:"image_name"`
 	HarborProject string `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
+	// 应用级参数模板：覆盖项目默认（参数模板见 param_templates）
+	BuildParamTemplateID      *uint `gorm:"comment:构建参数模板" json:"build_param_template_id"`
+	DeploymentParamTemplateID *uint `gorm:"comment:部署参数模板" json:"deployment_param_template_id"`
 }
 
 type ApplicationResponse struct {
-	ID                        uint              `gorm:"primaryKey" json:"id"`
-	RepoID                    uint              `gorm:"not null;comment:关联仓库ID" json:"repo_id"`
-	CName                     string            `gorm:"size:255;not null;comment:中文名称" json:"c_name"`
-	EName                     string            `gorm:"size:255;not null;comment:英文名称" json:"e_name"`
-	ListenPort                int               `gorm:"comment:监听端口" json:"listen_port"`
-	HealthCheckType           string            `gorm:"size:50;comment:健康检查类型(http/tcp/custom)" json:"health_check_type"`
-	HealthCheckURL            string            `gorm:"size:255;comment:健康检查URL" json:"health_check_url"`
-	HealthCheckExpectedStatus string            `gorm:"size:100;comment:期望状态码" json:"health_check_expected_status"`
-	HealthCheckBodyContains   string            `gorm:"size:255;comment:响应体需包含的字符串" json:"health_check_body_contains"`
-	HealthCheckHeaders        string            `gorm:"type:text;comment:健康检查请求头" json:"health_check_headers"`
-	Description               string            `gorm:"type:text;comment:描述" json:"description"`
-	ImageName                 string            `gorm:"size:255;comment:镜像名称" json:"image_name"`
-	HarborProject             string            `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
+	ID                        uint   `gorm:"primaryKey" json:"id"`
+	RepoID                    uint   `gorm:"not null;comment:关联仓库ID" json:"repo_id"`
+	CName                     string `gorm:"size:255;not null;comment:中文名称" json:"c_name"`
+	EName                     string `gorm:"size:255;not null;comment:英文名称" json:"e_name"`
+	ListenPort                int    `gorm:"comment:监听端口" json:"listen_port"`
+	HealthCheckType           string `gorm:"size:50;comment:健康检查类型(http/tcp/custom)" json:"health_check_type"`
+	HealthCheckURL            string `gorm:"size:255;comment:健康检查URL" json:"health_check_url"`
+	HealthCheckExpectedStatus string `gorm:"size:100;comment:期望状态码" json:"health_check_expected_status"`
+	HealthCheckBodyContains   string `gorm:"size:255;comment:响应体需包含的字符串" json:"health_check_body_contains"`
+	HealthCheckHeaders        string `gorm:"type:text;comment:健康检查请求头" json:"health_check_headers"`
+	Description               string `gorm:"type:text;comment:描述" json:"description"`
+	ImageName                 string `gorm:"size:255;comment:镜像名称" json:"image_name"`
+	HarborProject             string `gorm:"size:255;comment:Harbor项目" json:"harbor_project"`
+	// 应用级参数模板：覆盖项目默认
+	BuildParamTemplateID      *uint             `gorm:"comment:构建参数模板" json:"build_param_template_id"`
+	DeploymentParamTemplateID *uint             `gorm:"comment:部署参数模板" json:"deployment_param_template_id"`
 	CreatedAt                 timeutil.JSONTime `gorm:"comment:创建时间" json:"created_at"`
 	UpdatedAt                 timeutil.JSONTime `gorm:"comment:更新时间" json:"updated_at"`
 	DeploymentCount           int64             `json:"deployment_count"` // 部署配置数量
@@ -95,6 +101,9 @@ type ApplicationDeploymentRequest struct {
 	// AutoRollbackOnFailure：部署阶段失败时自动回滚到上一个成功版本
 	HealthCheckAllPods    bool `gorm:"default:false;comment:健康检查覆盖全部Pod" json:"health_check_all_pods"`
 	AutoRollbackOnFailure bool `gorm:"default:false;comment:部署失败自动回滚" json:"auto_rollback_on_failure"`
+	// ParamsOverride 环境级参数覆盖（JSON 对象）：生产提资源、改副本数时只写要改的键，
+	// 不用为每个环境复制一套参数模板。
+	ParamsOverride string `gorm:"type:text;comment:环境级参数覆盖JSON" json:"params_override"`
 }
 
 type ApplicationDeploymentResponse struct {

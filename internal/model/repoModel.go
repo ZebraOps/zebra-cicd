@@ -29,10 +29,12 @@ type RepoResp struct {
 	GitServerPlatform string `gorm:"-" json:"git_server_platform"`
 	DefaultBranch     string `gorm:"size:100;comment:默认分支" json:"default_branch"`
 	// 项目默认模板：应用×环境没指定时用它。留空则回退到 repo_templates 关联的第一个。
-	BuildTemplateID        *uint  `json:"build_template_id"`
-	DeploymentTemplateID   *uint  `json:"deployment_template_id"`
-	BuildTemplateName      string `gorm:"-" json:"build_template_name"`
-	DeploymentTemplateName string `gorm:"-" json:"deployment_template_name"`
+	BuildTemplateID           *uint  `json:"build_template_id"`
+	DeploymentTemplateID      *uint  `json:"deployment_template_id"`
+	BuildParamTemplateID      *uint  `json:"build_param_template_id"`
+	DeploymentParamTemplateID *uint  `json:"deployment_param_template_id"`
+	BuildTemplateName         string `gorm:"-" json:"build_template_name"`
+	DeploymentTemplateName    string `gorm:"-" json:"deployment_template_name"`
 	// AppCount 基于本项目创建的应用数（列表页展示，不落库）
 	AppCount  int64             `gorm:"-" json:"app_count"`
 	CreatedAt timeutil.JSONTime `json:"created_at"`
@@ -59,11 +61,13 @@ type Repo struct {
 	// ExternalPath 项目在站点里的完整路径（owner/repo）。GitHub/Gitee 的分支接口只认路径
 	ExternalPath string `gorm:"size:255;index;comment:站点内项目路径" json:"external_path"`
 	// 项目默认模板：应用×环境没指定时用它；留空回退 repo_templates 第一个
-	BuildTemplateID      *uint             `gorm:"comment:项目默认构建模板" json:"build_template_id"`
-	DeploymentTemplateID *uint             `gorm:"comment:项目默认部署模板" json:"deployment_template_id"`
-	DefaultBranch        string            `gorm:"size:100;comment:默认分支" json:"default_branch"`
-	CreatedAt            timeutil.JSONTime `gorm:"type:timestamp;comment:创建时间" json:"created_at"`
-	UpdatedAt            timeutil.JSONTime `gorm:"type:timestamp;comment:更新时间" json:"updated_at"`
+	BuildTemplateID           *uint             `gorm:"comment:项目默认构建模板" json:"build_template_id"`
+	DeploymentTemplateID      *uint             `gorm:"comment:项目默认部署模板" json:"deployment_template_id"`
+	BuildParamTemplateID      *uint             `gorm:"comment:项目默认构建参数模板" json:"build_param_template_id"`
+	DeploymentParamTemplateID *uint             `gorm:"comment:项目默认部署参数模板" json:"deployment_param_template_id"`
+	DefaultBranch             string            `gorm:"size:100;comment:默认分支" json:"default_branch"`
+	CreatedAt                 timeutil.JSONTime `gorm:"type:timestamp;comment:创建时间" json:"created_at"`
+	UpdatedAt                 timeutil.JSONTime `gorm:"type:timestamp;comment:更新时间" json:"updated_at"`
 
 	// 添加与构建模板的多对多关联关系
 	Templates []*BuildTemplate `gorm:"many2many:repo_templates;" json:"templates,omitempty"`

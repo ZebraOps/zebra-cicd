@@ -165,8 +165,28 @@ func (r *ApplicationDeploymentRepository) ListByEnvironmentID(envID uint) ([]mod
 }
 
 // Update 更新应用部署配置
+// Update 显式列出要写的列。
+//
+// 原来用 Save 整行保存，新加的两列（deployment_template_id 的重新绑定、
+// params_override 环境级覆盖）实测写不进去：结构体里是 nil/空串时 Save 的
+// 语义含糊，而这两列恰恰常用「清空」表示「回到上层默认」。
+// 用 Updates(map) 显式赋值，nil 就是 NULL、空串就是空串，行为可预期。
 func (r *ApplicationDeploymentRepository) Update(deployment *model.ApplicationDeployment) error {
-	return r.db.Save(deployment).Error
+	return r.db.Model(&model.ApplicationDeployment{}).
+		Where("id = ?", deployment.ID).
+		Updates(map[string]interface{}{
+			"environment_id":           deployment.EnvironmentID,
+			"description":              deployment.Description,
+			"build_source":             deployment.BuildSource,
+			"build_template_id":        deployment.BuildTemplateID,
+			"deployment_template_id":   deployment.DeploymentTemplateID,
+			"platform_credential_id":   deployment.PlatformCredentialID,
+			"k8s_cluster_id":           deployment.K8sClusterID,
+			"k8s_namespace":            deployment.K8sNamespace,
+			"health_check_all_pods":    deployment.HealthCheckAllPods,
+			"auto_rollback_on_failure": deployment.AutoRollbackOnFailure,
+			"params_override":          deployment.ParamsOverride,
+		}).Error
 }
 
 // Delete 删除应用部署配置

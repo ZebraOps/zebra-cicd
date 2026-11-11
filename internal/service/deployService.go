@@ -716,33 +716,15 @@ func (s *DeployService) getK8sClientByCluster(cluster model.K8SCluster) (*kubern
 }
 
 // renderTemplate 渲染部署模板
+// renderTemplate 渲染部署模板。
+// v2 引擎：变量表 = 内置（项目/应用/环境/集群/镜像/任务），比 v1 多了 registry、镜像名、
+// 端口、探针、digest 等；v1 的 4 个占位符语义保持不变（PROJECT_NAME 仍是英文标识）。
 func (s *DeployService) renderTemplate(templateContent string, task *model.DeployTask) string {
-	// 获取项目相关信息
-	var projectName string
-	if repo, err := s.repoForTask(task); err == nil {
-		projectName = repo.EName
-	} else {
-		projectName = fmt.Sprintf("calc-api-project-%d", task.ProjectID)
-	}
-
-	// 先处理换行符，再替换占位符
-	rendered := templateContent
-
-	// 多步骤处理换行符
-	rendered = strings.ReplaceAll(rendered, "\\n", "\n")
-	rendered = strings.ReplaceAll(rendered, "\r\n", "\n")
-	rendered = strings.ReplaceAll(rendered, "\r", "\n")
-
-	// 替换模板中的占位符，保持YAML格式
-	rendered = strings.ReplaceAll(rendered, "{{IMAGE_TAG}}", task.ImageTag)
-	rendered = strings.ReplaceAll(rendered, "{{NAMESPACE}}", task.K8sNamespace)
-	rendered = strings.ReplaceAll(rendered, "{{PROJECT_NAME}}", projectName)
-	rendered = strings.ReplaceAll(rendered, "{{ENV_NAME}}", fmt.Sprintf("env-%d", task.EnvID))
-
-	return rendered
+	// 归一化 + 渲染都走 templateEngine，预览与发布共用同一条路径
+	rendered := s.normalizeTemplateNewlines(templateContent)
+	vars := s.BuildDeployVars(task)
+	return s.renderTemplateV2(rendered, vars, fmt.Sprintf("Task %d", task.ID))
 }
-
-// applyYAMLResources 应用YAML资源到K8s集群
 func (s *DeployService) applyYAMLResources(clientset *kubernetes.Clientset, dyn dynamic.Interface, yamlContent string, task *model.DeployTask) ([]deploymentTarget, error) {
 	processedContent := strings.ReplaceAll(yamlContent, "\\n", "\n")
 	processedContent = strings.ReplaceAll(processedContent, "\r\n", "\n")
