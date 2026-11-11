@@ -43,7 +43,7 @@ func TestApplyDeployment_SelectorGuard(t *testing.T) {
 			},
 		})
 
-		err := svc.applyDeployment(nil, obj, task)
+		_, err := svc.prepareDeploymentObject(obj, task)
 		if err == nil {
 			t.Fatal("期望缺少 spec.selector 的校验错误，实际为 nil")
 		}
@@ -58,7 +58,7 @@ func TestApplyDeployment_SelectorGuard(t *testing.T) {
 	t.Run("spec 整体缺失同样被拦截", func(t *testing.T) {
 		obj := deploymentObject(map[string]interface{}{})
 
-		err := svc.applyDeployment(nil, obj, task)
+		_, err := svc.prepareDeploymentObject(obj, task)
 		if err == nil || !strings.Contains(err.Error(), "spec.selector") {
 			t.Fatalf("错误 = %v, want 包含 spec.selector", err)
 		}

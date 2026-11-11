@@ -168,6 +168,38 @@ func (jc *JenkinsClient) CheckJobExists(jobName string) (bool, error) {
 	return false, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 }
 
+// UpdateJobConfig 覆盖已存在 Job 的 config.xml。
+//
+// 为什么必须有它：老流程只在「Job 不存在时」生成配置，于是模板改了、参数档加了新参数，
+// 已存在的 Job 永远拿不到——实测改完模板重新发布，Jenkins 跑的仍是旧 pipeline
+// （单引号导致 Bad substitution），查了很久才发现是 Job 配置没更新。
+func (jc *JenkinsClient) UpdateJobConfig(jobName, configXML string) error {
+	if jobName == "" || configXML == "" {
+		return fmt.Errorf("job name / config xml cannot be empty")
+	}
+	url := fmt.Sprintf("%s/job/%s/config.xml", jc.baseURL, url.PathEscape(jobName))
+	req, err := http.NewRequest("POST", url, strings.NewReader(configXML))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %v", err)
+	}
+	req.SetBasicAuth(jc.username, jc.password)
+	// 必须带 charset：不带的话 Jenkins 按 ISO-8859-1 解码，
+	// 中文/箭头这类多字节字符会被判成非法 XML 字符，返回 500「Failed to process config.xml」。
+	req.Header.Set("Content-Type", "application/xml; charset=utf-8")
+	jc.withCrumb(req)
+
+	resp, err := jc.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to update job config: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("update job config failed with status %d: %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
 // CreateJob 创建一个Jenkins任务 - 增强版本
 func (jc *JenkinsClient) CreateJob(jobName, configXML string) error {
 	// ✅ 验证 jobName 合法性
@@ -186,7 +218,9 @@ func (jc *JenkinsClient) CreateJob(jobName, configXML string) error {
 		return fmt.Errorf("failed to create request: %v", err)
 	}
 	req.SetBasicAuth(jc.username, jc.password)
-	req.Header.Set("Content-Type", "application/xml")
+	// 必须带 charset：不带的话 Jenkins 按 ISO-8859-1 解码，
+	// 中文/箭头这类多字节字符会被判成非法 XML 字符，返回 500「Failed to process config.xml」。
+	req.Header.Set("Content-Type", "application/xml; charset=utf-8")
 	jc.withCrumb(req)
 
 	resp, err := jc.client.Do(req)

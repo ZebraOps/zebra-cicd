@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,15 +16,12 @@ import (
 	"github.com/samber/lo"
 	"gopkg.in/yaml.v2"
 	"gorm.io/gorm"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	appsv1apply "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
-	metav1apply "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
@@ -515,26 +511,36 @@ func (s *DeployService) triggerJenkinsBuild(task *model.DeployTask) (*core.Jenki
 		return nil, fmt.Errorf("failed to check job existence: %v", err2)
 	}
 
-	if !jobExists {
-		fmt.Fprintf(os.Stdout, "Jenkins Job %s does not exist, creating...\n", buildTemplate.Name)
-		// 创建新的 Jenkins Job
-		vars := s.BuildDeployVars(task)
-		buildParams := s.buildParams(repo.ID, task.ProjectID)
-		for k, v := range buildParams { // 参数模板里的键也参与占位符替换
-			if _, ok := vars[k]; !ok {
-				vars[k] = v
-			}
+	// 每次都按当前模板 + 参数档重新生成配置：模板改了、参数档加了新键，
+	// 已存在的 Job 也必须跟着更新，否则 Jenkins 跑的还是老 pipeline
+	// （实测：模板从单引号改成双引号后，Job 配置没更新，构建一直 Bad substitution）。
+	vars := s.BuildDeployVars(task)
+	buildParams := s.buildParams(repo.ID, task.ProjectID)
+	for k, v := range buildParams { // 参数模板里的键也参与占位符替换
+		if _, ok := vars[k]; !ok {
+			vars[k] = v
 		}
-		jobConfig := s.generateJobConfig(buildTemplate, task.GitRef, repo.RepoURL, task.ImageTag, vars, buildParams)
+	}
+	jobConfig := s.generateJobConfig(buildTemplate, task.GitRef, repo.RepoURL, task.ImageTag, vars, buildParams)
+
+	if !jobExists {
+		fmt.Fprintf(os.Stdout, "Jenkins Job %s does not exist, creating...%s", buildTemplate.Name, string(rune(10)))
 		if err := s.jenkins.CreateJob(buildTemplate.Name, jobConfig); err != nil {
 			return nil, fmt.Errorf("failed to create job: %v", err)
 		}
+	} else if err := s.jenkins.UpdateJobConfig(buildTemplate.Name, jobConfig); err != nil {
+		// 排障用：把这次生成的 config.xml 落盘，方便对照 Jenkins 的报错
+		_ = os.WriteFile("/tmp/jobconfig-fail.xml", []byte(jobConfig), 0644)
+		return nil, fmt.Errorf("failed to update job config: %v", err)
 	}
-
 	params := map[string]string{
 		"TARGET_BRANCH": task.GitRef,
 		"Repo_URL":      repo.RepoURL,
 		"Tag":           task.ImageTag,
+	}
+	// 构建参数（参数模板）一并传给 Job：BUILD_PATH / DOCKERFILE / BUILD_ARGS …
+	for k, v := range buildParams {
+		params[k] = v
 	}
 
 	if err := s.jenkins.Authenticate(); err != nil {
@@ -1107,158 +1113,6 @@ func replaceImageDigest(image, digest string) string {
 		name = name[:i]
 	}
 	return name + "@" + digest
-}
-
-// applyDeployment 使用 Server-Side Apply 部署 Deployment
-// applyDeployment 正常提交（保留原签名，调用点不用改）
-func (s *DeployService) applyDeployment(clientset *kubernetes.Clientset, obj *unstructured.Unstructured, task *model.DeployTask) error {
-	_, err := s.applyDeploymentWithMode(clientset, obj, task, false)
-	return err
-}
-
-// applyDeploymentWithMode 提交 Deployment；dryRun=true 时走服务端 dry-run：
-// API Server 会完整校验（命名空间、selector、字段合法性），但不落库。
-// 发布前预览用的就是这条路径，避免"预览结果和真实提交行为不一致"。
-func (s *DeployService) applyDeploymentWithMode(clientset *kubernetes.Clientset, obj *unstructured.Unstructured, task *model.DeployTask, dryRun bool) (*appsv1.Deployment, error) {
-	// 转换为 Deployment 对象
-	deployment := &appsv1.Deployment{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.UnstructuredContent(), deployment); err != nil {
-		return nil, fmt.Errorf("failed to convert unstructured object to Deployment: %v", err)
-	}
-
-	// 模板里没写 spec.selector 时，k8s 侧本来就无法创建 Deployment；
-	// 原实现直接解引用 deployment.Spec.Selector 会 nil pointer panic，把模板错误变成进程崩溃。
-	// 这里提前拒绝并给出可定位的错误（任务状态会落成 FAILED + 明确的失败原因）。
-	if deployment.Spec.Selector == nil {
-		return nil, fmt.Errorf("Deployment %s/%s 模板缺少 spec.selector：Deployment 必须显式声明选择器（matchLabels 或 matchExpressions）",
-			deployment.Namespace, deployment.Name)
-	}
-
-	// 更新镜像：按 tag 下发（人一眼能看出是哪次构建的版本）。
-	//
-	// 曾经改成按 digest 下发（repo@sha256:…），一致性最好，但可读性差：
-	// 镜像串里没有构建时间，排障时看不出「这跑的是哪一版」。
-	// 现在的做法是：**用 tag 下发，同时把 digest 记进注解与任务记录**——
-	// 看的是 tag，核对用的是 digest，两者都不丢。
-	for i := range deployment.Spec.Template.Spec.Containers {
-		container := &deployment.Spec.Template.Spec.Containers[i]
-		if task.ImageTag != "" {
-			container.Image = replaceImageTag(container.Image, task.ImageTag)
-		} else if task.ImageDigest != "" {
-			container.Image = replaceImageDigest(container.Image, task.ImageDigest)
-		}
-	}
-
-	var replicas int32
-	if deployment.Spec.Replicas != nil {
-		replicas = *deployment.Spec.Replicas
-	} else {
-		replicas = 1 // 默认副本数为 1
-	}
-
-	// 使用 lo.Map 并将结果转换为指针类型切片
-	matchExpressions := lo.Map(deployment.Spec.Selector.MatchExpressions,
-		func(expr metav1.LabelSelectorRequirement, index int) *metav1apply.LabelSelectorRequirementApplyConfiguration {
-			return metav1apply.LabelSelectorRequirement().
-				WithKey(expr.Key).
-				WithOperator(expr.Operator).
-				WithValues(expr.Values...)
-		})
-
-	selector := metav1apply.LabelSelector().
-		WithMatchLabels(deployment.Spec.Selector.MatchLabels).
-		WithMatchExpressions(matchExpressions...) // 直接传递指针切片
-
-	containers := lo.Map(deployment.Spec.Template.Spec.Containers,
-		func(c corev1.Container, index int) *corev1apply.ContainerApplyConfiguration {
-			ports := lo.Map(c.Ports, func(p corev1.ContainerPort, index int) *corev1apply.ContainerPortApplyConfiguration {
-				return corev1apply.ContainerPort().WithContainerPort(p.ContainerPort)
-			})
-
-			// envFrom 有两个来源：configMapRef 和 secretRef，二者互斥。
-			// 原实现无条件解引用 e.ConfigMapRef，遇到 secretRef 直接 nil pointer panic。
-			envFrom := make([]*corev1apply.EnvFromSourceApplyConfiguration, 0, len(c.EnvFrom))
-			for _, e := range c.EnvFrom {
-				switch {
-				case e.ConfigMapRef != nil:
-					optional := false
-					if e.ConfigMapRef.Optional != nil {
-						optional = *e.ConfigMapRef.Optional
-					}
-					envFrom = append(envFrom, corev1apply.EnvFromSource().
-						WithConfigMapRef(corev1apply.ConfigMapEnvSource().
-							WithName(e.ConfigMapRef.Name).
-							WithOptional(optional)))
-				case e.SecretRef != nil:
-					optional := false
-					if e.SecretRef.Optional != nil {
-						optional = *e.SecretRef.Optional
-					}
-					envFrom = append(envFrom, corev1apply.EnvFromSource().
-						WithSecretRef(corev1apply.SecretEnvSource().
-							WithName(e.SecretRef.Name).
-							WithOptional(optional)))
-				default:
-					// 两个 ref 都为 nil 是非法声明，跳过而不是 panic
-					continue
-				}
-			}
-
-			return corev1apply.Container().
-				WithName(c.Name).
-				WithImage(c.Image).
-				WithPorts(ports...).
-				WithEnvFrom(envFrom...)
-		})
-
-	// 按 digest 部署后，镜像引用里不再有构建时间戳，光看 repo@sha256:… 不知道是什么时候构建的。
-	// 把 tag / digest / 部署时间写进 Pod 模板注解：注解会带到 Pod 上，
-	// kubectl describe pod、平台的 Pod 列表都能看到，信息不丢。
-	templateAnnotations := map[string]string{}
-	for k, v := range deployment.Spec.Template.Annotations {
-		templateAnnotations[k] = v
-	}
-	if task.ImageTag != "" {
-		templateAnnotations["zebraops.io/image-tag"] = task.ImageTag
-	}
-	if task.ImageDigest != "" {
-		templateAnnotations["zebraops.io/image-digest"] = task.ImageDigest
-	}
-	templateAnnotations["zebraops.io/deployed-at"] = time.Now().Format(time.RFC3339)
-	if task.ID > 0 {
-		templateAnnotations["zebraops.io/deploy-task"] = strconv.Itoa(int(task.ID))
-	}
-
-	applyConfig := appsv1apply.Deployment(deployment.Name, deployment.Namespace).
-		WithSpec(appsv1apply.DeploymentSpec().
-			WithReplicas(replicas).
-			WithSelector(selector).
-			WithTemplate(corev1apply.PodTemplateSpec().
-				WithLabels(deployment.Spec.Template.Labels).
-				WithAnnotations(templateAnnotations).
-				WithSpec(corev1apply.PodSpec().
-					WithContainers(containers...), // 直接传递指针切片
-				),
-			),
-		)
-
-	// 使用 Server-Side Apply 提交资源（dryRun 时 API Server 只校验不落库）
-	opts := metav1.ApplyOptions{
-		FieldManager: "zebra-cicd-controller", // 设置字段管理者
-		Force:        true,                    // 强制覆盖冲突字段
-	}
-	if dryRun {
-		opts.DryRun = []string{metav1.DryRunAll}
-	}
-	result, err := clientset.AppsV1().Deployments(deployment.Namespace).Apply(context.TODO(), applyConfig, opts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to apply Deployment %s in namespace %s: %v", deployment.Name, deployment.Namespace, err)
-	}
-
-	if !dryRun {
-		log.S().Infof("Applied Deployment: %s in namespace: %s", deployment.Name, deployment.Namespace)
-	}
-	return result, nil
 }
 
 // updateTaskStatusOk 与 updateTaskStatus 相同，但把「迁移是否真的写成」返回给调用方。

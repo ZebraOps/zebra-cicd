@@ -103,12 +103,37 @@ func (s *DeployService) generateJobConfig(template *model.BuildTemplate, targetB
 		extraParamXML = b.String()
 	}
 
+	// CDATA 里不能有 XML 非法字符：模板文本如果带上编码转换残留的控制字符
+	// （实测 0x94，来自 GBK/CP1252 误码），Jenkins 会直接 500「Failed to process config.xml」。
+	// 这里统一清掉，避免「配置存得进、Jenkins 收不下」。
+	pipelineForXML := stripInvalidXMLChars(escapeXMLContent(pipelineContent))
+
 	return fmt.Sprintf(jenkinsConfigTmpl,
 		escapeXMLText(template.Name),
 		escapeXMLText(targetBranch),
 		escapeXMLText(repoURL),
 		escapeXMLText(tag),
 		extraParamXML,
-		escapeXMLContent(pipelineContent),
+		pipelineForXML,
 	)
+}
+
+// stripInvalidXMLChars 去掉 XML 1.0 不允许的字符。
+// 只保留 tab/LF/CR，以及 >= 0x20 且不在 0x7F-0x9F（C1 控制符）区间内的字符。
+func stripInvalidXMLChars(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == 9 || r == 10 || r == 13:
+			b.WriteRune(r)
+		case r < 0x20:
+			// 其它 C0 控制符：丢弃
+		case r >= 0x7f && r <= 0x9f:
+			// C1 控制符：丢弃
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

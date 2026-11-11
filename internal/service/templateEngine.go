@@ -24,9 +24,23 @@ import (
 //   - 渲染后仍存在的占位符会被收集出来，由调用方决定阻断还是告警
 var placeholderRe = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_]+)\s*\}\}`)
 
+// 条件段：{{#IF KEY}} ... {{/IF}}。值为空 / false / 0 / no / off 时整段不渲染。
+// 用途：HPA、Ingress 这类「要么整块有、要么整块没有」的资源，不该逼用户复制两份模板。
+var conditionalRe = regexp.MustCompile(`\{\{#IF\s+([A-Za-z0-9_]+)\s*\}\}([\s\S]*?)\{\{/IF\}\}`)
+
 // RenderTemplate 渲染模板，返回结果与「没有值的占位符」列表（去重、按名排序）。
 // 未解析的占位符保持原样，便于在预览里一眼看到是哪个没配。
 func RenderTemplate(content string, vars map[string]string) (string, []string) {
+	// 先处理条件段：块内还可以有普通占位符，后面统一替换
+	content = conditionalRe.ReplaceAllStringFunc(content, func(m string) string {
+		sub := conditionalRe.FindStringSubmatch(m)
+		key := strings.ToUpper(sub[1])
+		if truthy(vars[key]) {
+			return sub[2]
+		}
+		return ""
+	})
+
 	missing := map[string]struct{}{}
 	out := placeholderRe.ReplaceAllStringFunc(content, func(m string) string {
 		sub := placeholderRe.FindStringSubmatch(m)
@@ -176,7 +190,9 @@ func (s *DeployService) BuildDeployVars(task *model.DeployTask) map[string]strin
 	}
 	registry := s.pullRegistry(pushRegistry)
 	if pushRegistry != "" {
-		vars["REGISTRY_PUSH"] = pushRegistry
+		// 构建机（Jenkins 用宿主机 docker daemon）推送地址可能和平台/集群都不同，
+		// 例如本地：平台 zebra-registry:5000、构建 localhost:5000、集群 172.19.0.1:5000
+		vars["REGISTRY_PUSH"] = s.pushRegistry(pushRegistry)
 	}
 	if registry != "" {
 		vars["REGISTRY"] = registry
@@ -268,4 +284,26 @@ func (s *DeployService) pullRegistry(push string) string {
 		}
 	}
 	return push
+}
+
+// truthy 判断条件段的开关值：空、false、0、no、off 都算关。
+func truthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "false", "0", "no", "off", "disable", "disabled":
+		return false
+	}
+	return true
+}
+
+// pushRegistry 构建推送地址：镜像仓库的 push_url → 平台地址。
+func (s *DeployService) pushRegistry(platform string) string {
+	var repos []model.ImageRepository
+	if err := s.db.Find(&repos).Error; err == nil {
+		for _, r := range repos {
+			if strings.TrimSuffix(r.URL, "/") == platform && strings.TrimSpace(r.PushURL) != "" {
+				return strings.TrimSuffix(strings.TrimSpace(r.PushURL), "/")
+			}
+		}
+	}
+	return platform
 }

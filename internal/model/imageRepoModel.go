@@ -10,7 +10,10 @@ type ImageRepository struct {
 	// PullURL 集群内可达地址（部署清单里用的 registry）。
 	// 推送地址常是宿主机 IP 或网关域名，集群里的 Pod 未必能解析，必须分开配。
 	// 留空表示和 URL 一致。
-	PullURL  string `gorm:"size:255;comment:集群拉取地址" json:"pull_url"`
+	PullURL string `gorm:"size:255;comment:集群拉取地址" json:"pull_url"`
+	// PushURL 构建机 docker push 用的地址（Jenkins 里常是 localhost:5000）。
+	// 留空表示和 URL 一致。
+	PushURL  string `gorm:"size:255;comment:构建推送地址" json:"push_url"`
 	Username string `gorm:"size:100;comment:用户名" json:"username"`
 	Password string `gorm:"type:text;comment:密码" json:"password"`
 	// HasCredential 只回「有没有配密码」，密码本身永不回显

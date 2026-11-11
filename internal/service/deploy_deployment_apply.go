@@ -19,6 +19,9 @@ import (
 //
 // 现在改成把模板对象本身（unstructured）做 SSA，模板写什么就提交什么。
 func (s *DeployService) prepareDeploymentObject(obj *unstructured.Unstructured, task *model.DeployTask) (*unstructured.Unstructured, error) {
+	// 先收敛成 JSON 原生类型：yaml.v2 解析出来的 int 会被 DeepCopy 拒绝，
+	// 直接 panic（不是返回错误），调用方根本没法处理。
+	obj = &unstructured.Unstructured{Object: toJSONCompatibleMap(obj.Object)}
 	out := obj.DeepCopy()
 
 	ns := out.GetNamespace()

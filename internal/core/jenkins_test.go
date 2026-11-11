@@ -233,8 +233,8 @@ func TestCreateJobHTTP(t *testing.T) {
 			if gotRawQuery != tc.wantRawQry {
 				t.Errorf("raw query = %q, want %q", gotRawQuery, tc.wantRawQry)
 			}
-			if gotContentType != "application/xml" {
-				t.Errorf("Content-Type = %q, want application/xml", gotContentType)
+			if gotContentType != "application/xml; charset=utf-8" {
+				t.Errorf("Content-Type = %q, want application/xml; charset=utf-8", gotContentType)
 			}
 			if !gotOK || gotUser != "zebra" || gotPass != "secret" {
 				t.Errorf("basic auth = (%q,%q,%v), want (zebra,secret,true)", gotUser, gotPass, gotOK)

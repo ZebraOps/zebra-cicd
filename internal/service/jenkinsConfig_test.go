@@ -56,3 +56,17 @@ func TestGenerateJobConfigWithoutBuildParams(t *testing.T) {
 		t.Fatalf("不该出现构建参数定义:\n%s", xml)
 	}
 }
+
+// CDATA 里出现 XML 非法字符（实测 0x94，来自 GBK/CP1252 误码）时，
+// Jenkins 会直接 500「Failed to process config.xml」。生成阶段必须清掉。
+func TestGenerateJobConfigStripsInvalidXMLChars(t *testing.T) {
+	svc := &DeployService{}
+	tpl := &model.BuildTemplate{Name: "b", Pipeline: "pipeline { // 中文”误码\x94\n agent any }"}
+	xml := svc.generateJobConfig(tpl, "main", "https://g/x.git", "t1", nil, nil)
+	if strings.ContainsRune(xml, 0x94) {
+		t.Fatal("生成结果里仍有非法 XML 字符 0x94")
+	}
+	if !strings.Contains(xml, "agent any") {
+		t.Fatal("正常内容不该被清掉")
+	}
+}
