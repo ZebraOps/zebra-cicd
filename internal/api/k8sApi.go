@@ -412,6 +412,57 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, ch)
 			})
 
+			// 自动伸缩配置
+			clusters.GET("/:id/hpas", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListHPAs(uint(id), c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+
+			// 调整副本数（Deployment / StatefulSet）
+			clusters.POST("/:id/workloads/:kind/:name/scale", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				var body struct {
+					Replicas int32 `json:"replicas"`
+					DryRun   bool  `json:"dry_run"`
+				}
+				if err := c.ShouldBindJSON(&body); err != nil {
+					types.Error(c, http.StatusBadRequest, "请求体不合法: "+err.Error())
+					return
+				}
+				ns := c.Query("namespace")
+				res, err := svc.ScaleWorkload(uint(id), ns, c.Param("kind"), c.Param("name"), body.Replicas, body.DryRun)
+				result := "success"
+				detail := ""
+				if err != nil {
+					result = "failed"
+					detail = err.Error()
+				} else {
+					detail = fmt.Sprintf("%s/%s 副本 %d → %d 应用=%v", ns, res.Name, res.Previous, res.Desired, res.Applied)
+				}
+				audit(c, service.ActionWorkloadScale, c.Param("kind"), c.Param("name"), detail, result, uint(id), 0, ns)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, res)
+			})
+
 			// 定时任务
 			clusters.GET("/:id/cronjobs", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))

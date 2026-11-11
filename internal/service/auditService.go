@@ -47,6 +47,7 @@ const (
 	ActionBatchCommand      = "node.batch_command" // 批量命令
 	ActionConfigMapUpdate   = "configmap.update"   // 修改配置字典
 	ActionSecretUpdate      = "secret.update"      // 修改密钥（只记键名）
+	ActionWorkloadScale     = "workload.scale"     // 调整副本数
 )
 
 // Record 写一条审计。失败只写日志，不影响主流程。
