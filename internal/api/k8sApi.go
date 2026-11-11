@@ -338,6 +338,77 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				types.Success(c, list)
 			})
+			// 配置字典
+			clusters.GET("/:id/configmaps", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListConfigMaps(uint(id), c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+			clusters.GET("/:id/configmaps/:name", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				d, err := svc.GetConfigMap(uint(id), c.Query("namespace"), c.Param("name"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, d)
+			})
+
+			// Secret（只给键名，不返回值）
+			clusters.GET("/:id/secrets", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListSecrets(uint(id), c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+			clusters.GET("/:id/secrets/:name", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				d, err := svc.GetSecret(uint(id), c.Query("namespace"), c.Param("name"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, d)
+			})
+
+			// 存储卷声明
+			clusters.GET("/:id/pvcs", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListPVCs(uint(id), c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+
 			// 集群节点视图
 			clusters.GET("/:id/nodes", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
