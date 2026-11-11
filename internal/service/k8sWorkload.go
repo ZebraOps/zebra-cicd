@@ -64,7 +64,8 @@ type PodDetail struct {
 // ContainerDetail 容器状态
 type ContainerDetail struct {
 	Name         string `json:"name"`
-	Image        string `json:"image"`
+	Image        string `json:"image"`      // 运行中的镜像（status，可能带旧 tag）
+	SpecImage    string `json:"spec_image"` // Pod 声明的镜像（spec.template 下发的那一个）
 	Ready        bool   `json:"ready"`
 	Restarts     int32  `json:"restarts"`
 	State        string `json:"state"`  // running / waiting / terminated
@@ -239,6 +240,12 @@ func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name, key
 		}
 		for _, cs := range pod.Status.ContainerStatuses {
 			cd := ContainerDetail{Name: cs.Name, Image: cs.Image, Ready: cs.Ready, Restarts: cs.RestartCount}
+			for _, sc := range pod.Spec.Containers {
+				if sc.Name == cs.Name {
+					cd.SpecImage = sc.Image
+					break
+				}
+			}
 			switch {
 			case cs.State.Running != nil:
 				cd.State = "running"
