@@ -42,6 +42,8 @@ type DeployStats struct {
 	// FailReasons 失败原因 TOP5（按次数降序）。
 	// 问「失败原因是什么」时直接给结论，别让模型再翻一遍任务列表。
 	FailReasons []FailReason `json:"fail_reasons"`
+	// FailReasonsCovered TOP10 覆盖的失败次数（判断「原因是否已解释完」用）
+	FailReasonsCovered int64 `json:"fail_reasons_covered"`
 }
 
 // FailReason 一种失败原因及其次数
@@ -84,8 +86,13 @@ func (s *DeployStatService) Stats(days int, operator string) (*DeployStats, erro
 				out.FailReasons = append(out.FailReasons, FailReason{Reason: k, Count: v})
 			}
 			sort.Slice(out.FailReasons, func(i, j int) bool { return out.FailReasons[i].Count > out.FailReasons[j].Count })
-			if len(out.FailReasons) > 5 {
-				out.FailReasons = out.FailReasons[:5]
+			for _, fr := range out.FailReasons {
+				out.FailReasonsCovered += fr.Count
+			}
+			// TOP10 比 TOP5 更完整：失败原因常常长尾，只给前 5 会让「失败 26 次」和
+			// 「原因只解释 14 次」对不上，读的人以为还有隐藏问题。
+			if len(out.FailReasons) > 10 {
+				out.FailReasons = out.FailReasons[:10]
 			}
 		}
 	}
