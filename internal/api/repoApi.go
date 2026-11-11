@@ -290,6 +290,21 @@ func RegisterRepoRoutes(r *gin.Engine, svc *service.RepoService, templateSvc *se
 			ListReposHandler(c, svc)
 		})
 
+		// 项目详情：仓库基础信息 + 基于它创建的应用（详情页一次请求拿全）
+		g.GET("/:id/detail", func(c *gin.Context) {
+			id, err := strconv.Atoi(c.Param("id"))
+			if err != nil {
+				types.Error(c, http.StatusBadRequest, "invalid id format")
+				return
+			}
+			detail, err := svc.GetRepoDetail(uint(id))
+			if err != nil {
+				types.Error(c, http.StatusNotFound, err.Error())
+				return
+			}
+			types.Success(c, detail)
+		})
+
 		// 根据ID获取仓库
 		g.GET("/:id", func(c *gin.Context) {
 			GetRepoByIDHandler(c, svc)

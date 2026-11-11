@@ -28,10 +28,15 @@ func NewApplicationService(
 
 // CreateApplication 创建应用服务
 func (s *ApplicationService) CreateApplication(req *model.ApplicationRequest) (*model.ApplicationResponse, error) {
-	// 验证仓库是否存在
+	// 应用必须属于一个项目：应用只能从项目详情里创建，
+	// 否则会建出没有仓库的孤儿应用（发不出去，也说不清归属）
+	if req.RepoID == 0 {
+		return nil, fmt.Errorf("应用必须属于一个项目，请从项目详情页新建应用")
+	}
+	// 验证项目（仓库）是否存在
 	var repo model.Repo
 	if err := s.db.First(&repo, req.RepoID).Error; err != nil {
-		return nil, fmt.Errorf("仓库不存在: %v", err)
+		return nil, fmt.Errorf("项目不存在: %v", err)
 	}
 
 	// 验证应用服务名称唯一性（在同一仓库内）
