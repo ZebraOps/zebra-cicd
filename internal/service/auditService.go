@@ -48,6 +48,7 @@ const (
 	ActionConfigMapUpdate   = "configmap.update"   // 修改配置字典
 	ActionSecretUpdate      = "secret.update"      // 修改密钥（只记键名）
 	ActionWorkloadScale     = "workload.scale"     // 调整副本数
+	ActionWorkloadResources = "workload.resources" // 修改 requests/limits
 )
 
 // Record 写一条审计。失败只写日志，不影响主流程。

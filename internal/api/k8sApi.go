@@ -463,6 +463,61 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, res)
 			})
 
+			// 资源 requests / limits：查看
+			clusters.GET("/:id/workloads/:kind/:name/resources", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				res, err := svc.GetWorkloadResources(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, res)
+			})
+
+			// 资源 requests / limits：修改
+			clusters.PUT("/:id/workloads/:kind/:name/resources", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				var body struct {
+					Containers []service.ResourceEdit `json:"containers"`
+					DryRun     bool                   `json:"dry_run"`
+				}
+				if err := c.ShouldBindJSON(&body); err != nil {
+					types.Error(c, http.StatusBadRequest, "请求体不合法: "+err.Error())
+					return
+				}
+				if len(body.Containers) == 0 {
+					types.Error(c, http.StatusBadRequest, "没有要修改的容器")
+					return
+				}
+				ns := c.Query("namespace")
+				res, err := svc.UpdateWorkloadResources(uint(id), ns, c.Param("kind"), c.Param("name"), body.Containers, body.DryRun)
+				result := "success"
+				detail := ""
+				if err != nil {
+					result = "failed"
+					detail = err.Error()
+				} else {
+					detail = fmt.Sprintf("%s/%s %v 应用=%v", ns, c.Param("name"), res.Changed, res.Applied)
+				}
+				audit(c, service.ActionWorkloadResources, c.Param("kind"), c.Param("name"), detail, result, uint(id), 0, ns)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, res)
+			})
+
 			// 定时任务
 			clusters.GET("/:id/cronjobs", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
