@@ -75,7 +75,7 @@ func normalizeTemplateContentForValidation(content string) string {
 		"IMAGE_TAG": "v0", "IMAGE_DIGEST": "sha256:0", "NAMESPACE": "default",
 		"PROJECT_NAME": "app", "PROJECT_CODE": "app", "PROJECT_CNAME": "app",
 		"APP_NAME": "app", "APP_CODE": "app", "APP_CNAME": "app",
-		"ENV_NAME": "env-0", "ENV_ID": "0", "CLUSTER_NAME": "cluster",
+		"ENV_NAME": "env-0", "ENV_CODE": "dev", "ENV_ID": "0", "CLUSTER_NAME": "cluster",
 		"REGISTRY": "registry.local", "HARBOR_PROJECT": "proj", "IMAGE_NAME": "img",
 		"IMAGE_REPO": "registry.local/proj/img", "DEPLOYMENT_NAME": "app",
 		"HEALTH_TYPE": "http", "HEALTH_PATH": "/health", "BUILD_PATH": ".",

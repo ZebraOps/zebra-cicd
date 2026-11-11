@@ -23,6 +23,10 @@ import (
 // 而不是像以前那样默默跳过——默默跳过意味着用户以为部署成功了。
 func gvrForKind(kind string) (schema.GroupVersionResource, bool) {
 	switch strings.ToLower(kind) {
+	// Deployment 原来走手搓 ApplyConfiguration 的专用路径，会把模板里的
+	// resources/探针/volumes 丢掉；现在统一走整份 SSA，所以这里要登记。
+	case "deployment":
+		return schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, true
 	case "statefulset":
 		return schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, true
 	case "daemonset":

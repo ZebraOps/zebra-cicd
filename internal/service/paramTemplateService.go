@@ -216,3 +216,40 @@ func placeholderKeyOK(k string) bool {
 	}
 	return true
 }
+
+// buildParams 构建参数模板的键值（项目 → 应用，环境级覆盖不参与构建）。
+// 这些键会变成 Jenkins 任务的 String 参数，pipeline 里可以直接 params.BUILD_PATH。
+func (s *DeployService) buildParams(repoID, appID uint) map[string]string {
+	out := map[string]string{}
+	apply := func(tplID *uint) {
+		if tplID == nil || *tplID == 0 {
+			return
+		}
+		var tpl model.ParamTemplate
+		if err := s.db.First(&tpl, *tplID).Error; err != nil {
+			return
+		}
+		var items []model.ParamItem
+		if err := json.Unmarshal([]byte(tpl.ItemsJSON), &items); err != nil {
+			return
+		}
+		for _, it := range items {
+			if k := strings.ToUpper(strings.TrimSpace(it.Key)); k != "" {
+				out[k] = it.Default
+			}
+		}
+	}
+	if repoID > 0 {
+		var repo model.Repo
+		if err := s.db.First(&repo, repoID).Error; err == nil {
+			apply(repo.BuildParamTemplateID)
+		}
+	}
+	if appID > 0 {
+		var app model.Application
+		if err := s.db.First(&app, appID).Error; err == nil {
+			apply(app.BuildParamTemplateID)
+		}
+	}
+	return out
+}

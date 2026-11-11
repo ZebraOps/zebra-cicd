@@ -1,6 +1,7 @@
 package service
 
 import (
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -124,11 +125,21 @@ func (s *DeployService) BuildDeployVars(task *model.DeployTask) map[string]strin
 	}
 
 	// 环境：查不到时回退 v1 的 env-<id>，老模板的 label 才不会变空
+	// ENV_NAME 是给人看的（中文），ENV_CODE 是给 k8s 用的（只能 ASCII）。
+	// 把中文名写进 label/name 会被 API Server 直接拒：实测 dry-run 报
+	// "spec.template.labels: Invalid value: 开发环境"，标准模板必须用 ENV_CODE。
 	var env model.Environment
 	if err := s.db.First(&env, task.EnvID).Error; err == nil && env.Name != "" {
 		vars["ENV_NAME"] = env.Name
-	} else {
+		if env.Type != "" {
+			vars["ENV_CODE"] = env.Type
+		}
+	}
+	if _, ok := vars["ENV_NAME"]; !ok {
 		vars["ENV_NAME"] = "env-" + strconv.FormatUint(uint64(task.EnvID), 10)
+	}
+	if _, ok := vars["ENV_CODE"]; !ok {
+		vars["ENV_CODE"] = "env-" + strconv.FormatUint(uint64(task.EnvID), 10)
 	}
 	vars["ENV_ID"] = strconv.FormatUint(uint64(task.EnvID), 10)
 
@@ -156,9 +167,16 @@ func (s *DeployService) BuildDeployVars(task *model.DeployTask) map[string]strin
 	if imageName == "" {
 		imageName = vars["IMAGE_NAME"]
 	}
-	registry := ""
+	// 镜像仓库有两个地址：
+	//   推送地址（cfg.HarborURL，CI/Jenkins 用）
+	//   拉取地址（集群内可达，部署清单用）——容器网络里的 pod 解析不了宿主机 IP/网关域名
+	pushRegistry := ""
 	if s.cfg != nil {
-		registry = strings.TrimSuffix(s.cfg.HarborURL, "/")
+		pushRegistry = strings.TrimSuffix(s.cfg.HarborURL, "/")
+	}
+	registry := s.pullRegistry(pushRegistry)
+	if pushRegistry != "" {
+		vars["REGISTRY_PUSH"] = pushRegistry
 	}
 	if registry != "" {
 		vars["REGISTRY"] = registry
@@ -180,6 +198,9 @@ func (s *DeployService) BuildDeployVars(task *model.DeployTask) map[string]strin
 	if task.ImageDigest != "" {
 		vars["IMAGE_DIGEST"] = task.ImageDigest
 	}
+	// 预览时没有任务 ID，给 0 而不是留空——否则注解里会出现 {{DEPLOY_TASK_ID}}，
+	// 预览看着像「模板有问题」，实际只是还没建任务。
+	vars["DEPLOY_TASK_ID"] = "0"
 	if task.ID > 0 {
 		vars["DEPLOY_TASK_ID"] = strconv.FormatUint(uint64(task.ID), 10)
 	}
@@ -224,4 +245,27 @@ func (s *DeployService) normalizeTemplateNewlines(content string) string {
 	out = strings.ReplaceAll(out, carriageReturn+lineBreak, lineBreak)
 	out = strings.ReplaceAll(out, carriageReturn, lineBreak)
 	return out
+}
+
+// pullRegistry 选「部署清单里该用的 registry 地址」。
+//
+// 优先级：镜像仓库表里配的 pull_url → 环境变量 ZEBRA_REGISTRY_PULL → 推送地址。
+// 存在意义：本地这套是 172.19.0.1:5000（宿主机）推送、集群里却要跑 zebra-registry:5000，
+// 一个字段撑不住两种视角；不分开就只能每次手改模板。
+func (s *DeployService) pullRegistry(push string) string {
+	if v := strings.TrimSpace(os.Getenv("ZEBRA_REGISTRY_PULL")); v != "" {
+		return strings.TrimSuffix(v, "/")
+	}
+	if push == "" {
+		return ""
+	}
+	var repos []model.ImageRepository
+	if err := s.db.Find(&repos).Error; err == nil {
+		for _, r := range repos {
+			if strings.TrimSuffix(r.URL, "/") == push && strings.TrimSpace(r.PullURL) != "" {
+				return strings.TrimSuffix(strings.TrimSpace(r.PullURL), "/")
+			}
+		}
+	}
+	return push
 }

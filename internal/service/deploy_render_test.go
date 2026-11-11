@@ -74,7 +74,7 @@ func TestGenerateJobConfig(t *testing.T) {
 		Pipeline: "pipeline {\\n  agent any\\n  stages { stage('build') { steps { echo \"$Tag\" } } }\\n}",
 	}
 
-	cfg := svc.generateJobConfig(template, "release/1.0", "https://gitlab.example.com/zebra/calc-api.git", "20241104123045")
+	cfg := svc.generateJobConfig(template, "release/1.0", "https://gitlab.example.com/zebra/calc-api.git", "20241104123045", nil, nil)
 
 	checks := []struct {
 		name string

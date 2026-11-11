@@ -126,6 +126,9 @@ func (s *ApplicationService) UpdateApplication(id uint, req *model.ApplicationRe
 	existingApp.Description = req.Description
 	existingApp.ImageName = req.ImageName
 	existingApp.HarborProject = req.HarborProject
+	// 参数档绑定：指针语义（null = 不绑，用项目默认）
+	existingApp.BuildParamTemplateID = req.BuildParamTemplateID
+	existingApp.DeploymentParamTemplateID = req.DeploymentParamTemplateID
 
 	if err := s.appRepo.Update(existingApp); err != nil {
 		return nil, err

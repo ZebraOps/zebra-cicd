@@ -106,6 +106,11 @@ func (s *DeployService) PreviewDeployment(req PreviewRequest) (*PreviewResult, e
 	if err != nil {
 		return nil, fmt.Errorf("连不上集群 %s: %w", cluster.Name, err)
 	}
+	// dry-run 也要走 SSA，需要动态客户端（和真实部署同一条 apply 路径）
+	dyn, err := s.getDynamicClientByCluster(cluster)
+	if err != nil {
+		return nil, fmt.Errorf("连不上集群 %s: %w", cluster.Name, err)
+	}
 
 	result := &PreviewResult{
 		Changes: []ResourceChange{}, Warnings: []string{}, PrerenderedTag: task.ImageTag,
@@ -139,7 +144,16 @@ func (s *DeployService) PreviewDeployment(req PreviewRequest) (*PreviewResult, e
 		switch kind {
 		case "Deployment":
 			beforeImage, exists := snapshotDeployment(clientset, ns, name)
-			if _, err := s.applyDeploymentWithMode(clientset, obj, task, true); err != nil {
+			// 预览和真实部署走同一条路径（整份 SSA + dry-run），
+			// 否则会出现「预览通过、发布把字段丢了」这种最坑的情况。
+			prepared, perr := s.prepareDeploymentObject(obj, task)
+			if perr != nil {
+				return nil, fmt.Errorf("dry-run 校验失败（%s/%s）: %v", ns, name, perr)
+			}
+			if dyn == nil {
+				return nil, fmt.Errorf("无法创建动态客户端，不能做 dry-run 校验")
+			}
+			if err := s.applyUnstructured(dyn, prepared, true); err != nil {
 				return nil, fmt.Errorf("dry-run 校验失败（%s/%s）: %v", ns, name, err)
 			}
 			action := "created"
