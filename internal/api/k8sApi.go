@@ -667,6 +667,23 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, list)
 			})
 
+			// 解析 kubeconfig：把粘贴的内容转成接入字段（不落库、不保存，只回填表单）
+			clusters.POST("/parse-kubeconfig", func(c *gin.Context) {
+				var body struct {
+					Content string `json:"content"`
+				}
+				if err := c.ShouldBindJSON(&body); err != nil {
+					types.Error(c, http.StatusBadRequest, "请求体不合法: "+err.Error())
+					return
+				}
+				res, err := svc.ParseKubeconfig(body.Content)
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, err.Error())
+					return
+				}
+				types.Success(c, res)
+			})
+
 			// 工作负载视角：按 Deployment/StatefulSet/DaemonSet 汇总副本 + 指标
 			clusters.GET("/:id/workloads", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
