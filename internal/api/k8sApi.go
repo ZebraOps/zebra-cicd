@@ -518,6 +518,21 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, res)
 			})
 
+			// 集群概览（详情页仪表盘：一次拿全节点/负载/用量/事件）
+			clusters.GET("/:id/overview", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				ov, err := svc.GetClusterOverview(uint(id))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, ov)
+			})
+
 			// 定时任务
 			clusters.GET("/:id/cronjobs", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
