@@ -674,12 +674,25 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					types.Error(c, http.StatusBadRequest, "invalid id format")
 					return
 				}
-				list, err := svc.ListWorkloads(uint(id), c.Query("namespace"))
+				// 不带 page 参数时保持旧行为（数组），带上就返回分页 + 统计
+				if c.Query("page") == "" && c.Query("keyword") == "" && c.Query("status") == "" {
+					list, err := svc.ListWorkloads(uint(id), c.Query("namespace"))
+					if err != nil {
+						types.Error(c, http.StatusInternalServerError, err.Error())
+						return
+					}
+					types.Success(c, list)
+					return
+				}
+				page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+				size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+				rows, total, stats, err := svc.ListWorkloadsFiltered(
+					uint(id), c.Query("namespace"), c.Query("keyword"), c.Query("status"), page, size)
 				if err != nil {
 					types.Error(c, http.StatusInternalServerError, err.Error())
 					return
 				}
-				types.Success(c, list)
+				types.Success(c, gin.H{"total": total, "records": rows, "stats": stats})
 			})
 
 			// 交互式终端（WebSocket + TTY）

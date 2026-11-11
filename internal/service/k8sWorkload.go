@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -522,4 +523,93 @@ func (s *K8SService) ListNamespaces(clusterID uint) ([]string, error) {
 		out = append(out, ns.Name)
 	}
 	return out, nil
+}
+
+// WorkloadStats 工作负载统计（放在列表接口里一次返回，前端不用自己算）
+type WorkloadStats struct {
+	Total     int            `json:"total"`
+	Healthy   int            `json:"healthy"`
+	Degraded  int            `json:"degraded"`
+	Down      int            `json:"down"`
+	ByKind    map[string]int `json:"by_kind"`
+	ZeroScale int            `json:"zero_scale"` // 副本已缩到 0 的工作负载，不算异常但值得知道
+}
+
+// ListWorkloadsFiltered 服务端筛选 + 分页。
+//
+// 真实环境一个集群几十上百个服务，前端拉全量再本地过滤撑不住：
+// 每次刷新都传几十 KB，而且搜索只能在已加载的数据里找。
+// 这里按名字/类型/状态过滤，再切片分页，同时把统计一起返回。
+func (s *K8SService) ListWorkloadsFiltered(clusterID uint, namespace, keyword, status string, page, size int) ([]WorkloadSummary, int64, WorkloadStats, error) {
+	all, err := s.ListWorkloads(clusterID, namespace)
+	if err != nil {
+		return nil, 0, WorkloadStats{}, err
+	}
+
+	stats := WorkloadStats{ByKind: map[string]int{}}
+	kw := strings.ToLower(strings.TrimSpace(keyword))
+	status = strings.TrimSpace(status)
+
+	filtered := make([]WorkloadSummary, 0, len(all))
+	for _, w := range all {
+		stats.Total++
+		stats.ByKind[w.Kind]++
+		switch w.Status {
+		case "Healthy":
+			stats.Healthy++
+		case "Degraded":
+			stats.Degraded++
+		case "Down":
+			stats.Down++
+		}
+		if w.Desired == 0 {
+			stats.ZeroScale++
+		}
+		// 关键字匹配名字或镜像名（找「哪个服务用的是某个镜像」也是常见诉求）
+		if kw != "" {
+			hit := strings.Contains(strings.ToLower(w.Name), kw)
+			if !hit {
+				for _, img := range w.Images {
+					if strings.Contains(strings.ToLower(img), kw) {
+						hit = true
+						break
+					}
+				}
+			}
+			if !hit {
+				continue
+			}
+		}
+		if status != "" && w.Status != status {
+			continue
+		}
+		filtered = append(filtered, w)
+	}
+
+	// 异常排前面：降级/不可用要第一屏能看到
+	rank := map[string]int{"Down": 0, "Degraded": 1, "Healthy": 2}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		ri, rj := rank[filtered[i].Status], rank[filtered[j].Status]
+		if ri != rj {
+			return ri < rj
+		}
+		return filtered[i].Name < filtered[j].Name
+	})
+
+	total := int64(len(filtered))
+	if page < 1 {
+		page = 1
+	}
+	if size <= 0 {
+		size = 20
+	}
+	start := (page - 1) * size
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	end := start + size
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	return filtered[start:end], total, stats, nil
 }
