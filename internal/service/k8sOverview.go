@@ -24,7 +24,10 @@ type ClusterOverview struct {
 
 	Nodes OverviewNodes `json:"nodes"`
 	Pods  OverviewPods  `json:"pods"`
-	Load  OverviewLoad  `json:"load"`
+	// PodsByNamespace 按命名空间的 Pod 分布（按总数降序），
+	// 让「哪个命名空间 Pod 最多」这类问题一次就能回答，不用模型逐个命名空间去枚举
+	PodsByNamespace []NamespacePodCount `json:"pods_by_namespace"`
+	Load            OverviewLoad        `json:"load"`
 
 	Workloads OverviewWorkloads `json:"workloads"`
 	HPAs      int               `json:"hpas"`
@@ -33,6 +36,13 @@ type ClusterOverview struct {
 
 	RecentEvents []OverviewEvent `json:"recent_events"`
 	CollectedAt  string          `json:"collected_at"`
+}
+
+// NamespacePodCount 某个命名空间的 Pod 统计
+type NamespacePodCount struct {
+	Namespace string `json:"namespace"`
+	Total     int    `json:"total"`
+	Running   int    `json:"running"`
 }
 
 type OverviewNodes struct {
@@ -136,9 +146,11 @@ func (s *K8SService) GetClusterOverview(clusterID uint) (*ClusterOverview, error
 		}
 	}
 
+	nsCount := map[string]*NamespacePodCount{}
 	// Pod：状态分布 + 请求量
 	if pods, err := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{}); err == nil {
 		out.Pods.Total = len(pods.Items)
+
 		for i := range pods.Items {
 			p := &pods.Items[i]
 			switch p.Status.Phase {
@@ -151,6 +163,13 @@ func (s *K8SService) GetClusterOverview(clusterID uint) (*ClusterOverview, error
 			case corev1.PodSucceeded:
 				out.Pods.Succeeded++
 			}
+			if _, ok := nsCount[p.Namespace]; !ok {
+				nsCount[p.Namespace] = &NamespacePodCount{Namespace: p.Namespace}
+			}
+			nsCount[p.Namespace].Total++
+			if p.Status.Phase == corev1.PodRunning {
+				nsCount[p.Namespace].Running++
+			}
 			for _, c := range p.Spec.Containers {
 				if q, ok := c.Resources.Requests[corev1.ResourceCPU]; ok {
 					out.Nodes.CPURequested += q.MilliValue()
@@ -161,6 +180,11 @@ func (s *K8SService) GetClusterOverview(clusterID uint) (*ClusterOverview, error
 			}
 		}
 	}
+	// 把 map 摊平成按总数降序的切片：模型/前端都直接读顺序，不用自己排
+	for _, c := range nsCount {
+		out.PodsByNamespace = append(out.PodsByNamespace, *c)
+	}
+	sort.Slice(out.PodsByNamespace, func(i, j int) bool { return out.PodsByNamespace[i].Total > out.PodsByNamespace[j].Total })
 	if out.Nodes.CPUCapacity > 0 {
 		out.Nodes.CPUPercent = round1(float64(out.Nodes.CPURequested) / float64(out.Nodes.CPUCapacity) * 100)
 	}
