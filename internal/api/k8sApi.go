@@ -338,6 +338,37 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				types.Success(c, list)
 			})
+			// 定时任务
+			clusters.GET("/:id/cronjobs", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				list, err := svc.ListCronJobs(uint(id), c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+
+			// Job 运行记录（?cronjob=名字 只看某个定时任务；?limit=10 只取最近几条）
+			clusters.GET("/:id/jobs", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+				list, err := svc.ListJobs(uint(id), c.Query("namespace"), c.Query("cronjob"), limit)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, list)
+			})
+
 			// 配置字典
 			clusters.GET("/:id/configmaps", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
