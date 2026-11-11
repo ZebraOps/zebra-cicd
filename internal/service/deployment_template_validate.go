@@ -88,7 +88,7 @@ func normalizeTemplateContentForValidation(content string) string {
 	}
 	// 条件段标记先摘掉（保留块内容）：校验阶段按「开关打开」检查结构，
 	// 关掉时的合法性由渲染预览负责。
-	normalized = conditionalRe.ReplaceAllString(normalized, "$2")
+	normalized = conditionalRe.ReplaceAllString(normalized, "$2$3")
 	for k, v := range known {
 		normalized = strings.ReplaceAll(normalized, "{{"+k+"}}", v)
 	}

@@ -26,7 +26,8 @@ var placeholderRe = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_]+)\s*\}\}`)
 
 // 条件段：{{#IF KEY}} ... {{/IF}}。值为空 / false / 0 / no / off 时整段不渲染。
 // 用途：HPA、Ingress 这类「要么整块有、要么整块没有」的资源，不该逼用户复制两份模板。
-var conditionalRe = regexp.MustCompile(`\{\{#IF\s+([A-Za-z0-9_]+)\s*\}\}([\s\S]*?)\{\{/IF\}\}`)
+// 支持 {{#ELSE}}：{{#IF KEY}}A{{#ELSE}}B{{/IF}}，KEY 为真渲染 A，否则渲染 B。
+var conditionalRe = regexp.MustCompile(`\{\{#IF\s+([A-Za-z0-9_]+)\s*\}\}([\s\S]*?)(?:\{\{#ELSE\}\}([\s\S]*?))?\{\{/IF\}\}`)
 
 // RenderTemplate 渲染模板，返回结果与「没有值的占位符」列表（去重、按名排序）。
 // 未解析的占位符保持原样，便于在预览里一眼看到是哪个没配。
@@ -35,10 +36,11 @@ func RenderTemplate(content string, vars map[string]string) (string, []string) {
 	content = conditionalRe.ReplaceAllStringFunc(content, func(m string) string {
 		sub := conditionalRe.FindStringSubmatch(m)
 		key := strings.ToUpper(sub[1])
+		thenPart, elsePart := sub[2], sub[3]
 		if truthy(vars[key]) {
-			return sub[2]
+			return thenPart
 		}
-		return ""
+		return elsePart
 	})
 
 	missing := map[string]struct{}{}

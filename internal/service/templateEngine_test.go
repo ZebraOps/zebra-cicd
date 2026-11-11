@@ -52,3 +52,17 @@ func TestRenderTemplateEnvNameVsCode(t *testing.T) {
 		t.Fatalf("ENV_NAME/ENV_CODE 替换不正确:\n%s", out)
 	}
 }
+
+// {{#ELSE}}：真值走前半段，假值走后半段
+func TestRenderTemplateConditionalElse(t *testing.T) {
+	content := "{{#IF ENABLE_HPA}}有HPA{{#ELSE}}无HPA{{/IF}}"
+	if out, _ := RenderTemplate(content, map[string]string{"ENABLE_HPA": "true"}); out != "有HPA" {
+		t.Fatalf("真值应走 then 分支，实际 %q", out)
+	}
+	if out, _ := RenderTemplate(content, map[string]string{"ENABLE_HPA": "false"}); out != "无HPA" {
+		t.Fatalf("假值应走 else 分支，实际 %q", out)
+	}
+	if out, _ := RenderTemplate(content, map[string]string{}); out != "无HPA" {
+		t.Fatalf("缺省应走 else 分支，实际 %q", out)
+	}
+}
