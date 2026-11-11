@@ -45,6 +45,8 @@ const (
 	ActionContainerTerminal = "container.terminal" // 进入容器终端（docker exec）
 	ActionContainerAction   = "container.action"   // 启动/停止/重启容器
 	ActionBatchCommand      = "node.batch_command" // 批量命令
+	ActionConfigMapUpdate   = "configmap.update"   // 修改配置字典
+	ActionSecretUpdate      = "secret.update"      // 修改密钥（只记键名）
 )
 
 // Record 写一条审计。失败只写日志，不影响主流程。

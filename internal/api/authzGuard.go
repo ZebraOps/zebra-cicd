@@ -63,6 +63,8 @@ var capabilityProbes = map[string]struct {
 	"container.action":   {"POST", "/api/linux-machines/1/containers/c-x/restart"},
 	"node.transfer":      {"POST", "/api/linux-machines/1/upload"},
 	"batch.command":      {"POST", "/api/linux-machines/batch-command"},
+	"configmap.update":   {"PUT", "/api/k8s/clusters/1/configmaps/cm-x"},
+	"secret.update":      {"PUT", "/api/k8s/clusters/1/secrets/sec-x"},
 }
 
 // CapabilitiesHandler 返回当前用户在各高危动作上的权限，前端据此决定按钮显不显示

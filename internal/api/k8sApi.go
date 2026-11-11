@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -338,6 +339,79 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				types.Success(c, list)
 			})
+			// 修改配置字典（覆盖式：data 里没有的键会被删除）
+			clusters.PUT("/:id/configmaps/:name", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				var body struct {
+					Data   map[string]string `json:"data"`
+					DryRun bool              `json:"dry_run"`
+				}
+				if err := c.ShouldBindJSON(&body); err != nil {
+					types.Error(c, http.StatusBadRequest, "请求体不合法: "+err.Error())
+					return
+				}
+				ns := c.Query("namespace")
+				ch, err := svc.UpdateConfigMap(uint(id), ns, c.Param("name"), body.Data, body.DryRun)
+				result := "success"
+				if err != nil {
+					result = "failed"
+				}
+				detail := ""
+				if ch != nil {
+					detail = fmt.Sprintf("新增=%v 修改=%v 删除=%v 应用=%v", ch.Added, ch.Updated, ch.Removed, ch.Applied)
+				}
+				audit(c, service.ActionConfigMapUpdate, "configmap", c.Param("name"), detail, result, uint(id), 0, ns)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, ch)
+			})
+
+			// 修改密钥（按键合并：set 写入、remove 删除；值只进不出）
+			clusters.PUT("/:id/secrets/:name", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				var body struct {
+					Set    map[string]string `json:"set"`
+					Remove []string          `json:"remove"`
+					DryRun bool              `json:"dry_run"`
+				}
+				if err := c.ShouldBindJSON(&body); err != nil {
+					types.Error(c, http.StatusBadRequest, "请求体不合法: "+err.Error())
+					return
+				}
+				ns := c.Query("namespace")
+				ch, err := svc.UpdateSecret(uint(id), ns, c.Param("name"), body.Set, body.Remove, body.DryRun)
+				result := "success"
+				if err != nil {
+					result = "failed"
+				}
+				detail := ""
+				if ch != nil {
+					detail = fmt.Sprintf("新增=%v 修改=%v 删除=%v 应用=%v", ch.Added, ch.Updated, ch.Removed, ch.Applied)
+				}
+				audit(c, service.ActionSecretUpdate, "secret", c.Param("name"), detail, result, uint(id), 0, ns)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, ch)
+			})
+
 			// 定时任务
 			clusters.GET("/:id/cronjobs", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
