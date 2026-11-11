@@ -58,6 +58,7 @@ type PodDetail struct {
 	CPUMilli   *int64            `json:"cpu_milli,omitempty"`
 	MemBytes   *int64            `json:"mem_bytes,omitempty"`
 	AgeSeconds int64             `json:"age_seconds"`
+	CreatedAt  string            `json:"created_at"`
 }
 
 // ContainerDetail 容器状态
@@ -230,6 +231,7 @@ func (s *K8SService) ListWorkloadPods(clusterID uint, namespace, kind, name, key
 			Name: pod.Name, Namespace: pod.Namespace, Status: getPodDetailedStatus(pod),
 			NodeName: pod.Spec.NodeName, PodIP: pod.Status.PodIP, Ready: ready,
 			AgeSeconds: int64(now.Sub(pod.CreationTimestamp.Time).Seconds()),
+			CreatedAt:  pod.CreationTimestamp.Format("2006-01-02 15:04:05"),
 		}
 		if pod.Status.StartTime != nil {
 			t := pod.Status.StartTime.Time

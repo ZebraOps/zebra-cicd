@@ -787,6 +787,9 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 
 			// 删除指定 Pod（控制器会重建）
 			clusters.DELETE("/:id/pods/:namespace/:name", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
 				DeletePodHandler(c, svc)
 			})
 
@@ -825,11 +828,21 @@ func DeletePodHandler(c *gin.Context, svc *service.K8SService) {
 		namespace = c.DefaultQuery("namespace", "default")
 	}
 
-	if err := svc.DeletePod(uint(id), namespace, name); err != nil {
+	res, err := svc.DeletePodChecked(uint(id), namespace, name)
+	result := "success"
+	detail := ""
+	if err != nil {
+		result = "failed"
+		detail = err.Error()
+	} else {
+		detail = fmt.Sprintf("owner=%s 会重建=%v", res.Owner, res.WillRecreate)
+	}
+	audit(c, service.ActionPodDelete, "pod", name, detail, result, uint(id), 0, namespace)
+	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	types.Success(c, map[string]interface{}{"deleted": name, "namespace": namespace})
+	types.Success(c, res)
 }
 
 // RestartDeploymentHandler 滚动重启 Deployment（打 restartedAt 注解）

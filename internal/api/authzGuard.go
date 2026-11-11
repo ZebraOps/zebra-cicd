@@ -58,6 +58,7 @@ var capabilityProbes = map[string]struct {
 	"pod.transfer":       {"POST", "/api/k8s/clusters/1/pods/pod-x/upload"},
 	"workload.restart":   {"POST", "/api/k8s/clusters/1/workloads/Deployment/app/restart"},
 	"pod.diagnostics":    {"GET", "/api/k8s/clusters/1/diagnose-context"},
+	"pod.delete":         {"DELETE", "/api/k8s/clusters/1/pods/default/pod-x"},
 	"node.terminal":      {"GET", "/api/linux-machines/1/terminal"},
 	"container.terminal": {"GET", "/api/linux-machines/1/containers/c-x/terminal"},
 	"container.action":   {"POST", "/api/linux-machines/1/containers/c-x/restart"},
