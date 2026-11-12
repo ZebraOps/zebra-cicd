@@ -298,6 +298,16 @@ func RegisterRepoRoutes(r *gin.Engine, svc *service.RepoService, templateSvc *se
 			ListReposHandler(c, svc)
 		})
 
+		// 归属部门清单：项目列表的组织过滤下拉用它（用实际值，不用 RBAC 组织树）
+		g.GET("/departments", func(c *gin.Context) {
+			list, err := svc.DistinctDepartments()
+			if err != nil {
+				types.Error(c, http.StatusInternalServerError, err.Error())
+				return
+			}
+			types.Success(c, list)
+		})
+
 		// 项目详情：仓库基础信息 + 基于它创建的应用（详情页一次请求拿全）
 		g.GET("/:id/detail", func(c *gin.Context) {
 			id, err := strconv.Atoi(c.Param("id"))

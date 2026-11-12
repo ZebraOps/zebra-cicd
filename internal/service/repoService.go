@@ -43,6 +43,13 @@ func (s *RepoService) ListRepos() ([]model.Repo, error) {
 	return s.repoRepo.List()
 }
 
+// DistinctDepartments 项目里出现过的归属部门（去空、去重、按字母序）。
+// 前端「组织过滤」的下拉直接用它：repo_department 是自由文本，跟 RBAC 的组织树不是同一份数据，
+// 用这里的实际值才不会出现「选了部门却一个项目都没有」。
+func (s *RepoService) DistinctDepartments() ([]string, error) {
+	return s.repoRepo.DistinctDepartments()
+}
+
 func (s *RepoService) UpdateRepo(repo *model.Repo) error {
 	return s.repoRepo.Update(repo)
 }

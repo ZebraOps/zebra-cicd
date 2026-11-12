@@ -26,6 +26,15 @@ func (r *RepoRepository) GetByID(id uint) (*model.Repo, error) {
 	return &repo, nil
 }
 
+// DistinctDepartments 项目里出现过的归属部门（去空、去重、按字母序）。
+func (r *RepoRepository) DistinctDepartments() ([]string, error) {
+	var out []string
+	err := r.db.Model(&model.Repo{}).
+		Where("repo_department IS NOT NULL AND repo_department <> ''").
+		Distinct().Order("repo_department").Pluck("repo_department", &out).Error
+	return out, err
+}
+
 func (r *RepoRepository) List() ([]model.Repo, error) {
 	var repos []model.Repo
 	if err := r.db.Preload("Templates").Preload("DeploymentTemplates").Find(&repos).Error; err != nil {
