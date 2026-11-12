@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/core"
@@ -408,33 +409,93 @@ type ClusterHealth struct {
 }
 
 // ListClusterHealth 汇总所有已登记集群的健康状况。
+//
 // 单个集群连不上不影响其它集群（错误只记在该行）。
+//
+// 曾经是串行 for 循环：3 个集群里有 2 个不可达，每个卡在 etcd/API 的
+// 5 秒超时上 → 整个接口 21 秒，前端「集群健康」相关页面全部跟着干等。
+// 现在改成并发探测 + 每集群 2 秒预算 + 整体 4 秒兜底：探不完的直接标超时，
+// 页面先能打开，细节可以点进集群详情慢慢等。
+const (
+	clusterHealthPerTimeout = 2 * time.Second
+	clusterHealthTotalBudge = 4 * time.Second
+	clusterHealthConcurrenc = 6
+)
+
 func (s *K8SService) ListClusterHealth() ([]ClusterHealth, error) {
 	clusters, err := s.clusterRepo.List()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ClusterHealth, 0, len(clusters))
+	out := make([]ClusterHealth, len(clusters))
+	sem := make(chan struct{}, clusterHealthConcurrenc)
+	deadline := time.Now().Add(clusterHealthTotalBudge)
+	var wg sync.WaitGroup
+
 	for i := range clusters {
-		c := &clusters[i]
-		h := ClusterHealth{ID: c.ID, Name: c.Name, Vendor: c.Vendor, Environment: c.Environment, Status: "Unreachable"}
-		ov, err := s.GetClusterOverview(c.ID)
-		if err != nil {
-			h.Error = err.Error()
-			out = append(out, h)
-			continue
+		c := clusters[i]
+		// 先填默认值：探测没回来时这一行照样有内容，且能看出是「超时」而不是「健康」
+		out[i] = ClusterHealth{
+			ID: c.ID, Name: c.Name, Vendor: c.Vendor, Environment: c.Environment,
+			Status: "Unreachable", Reachable: false, Error: "探测超时（2 秒内没返回）",
 		}
-		h.Status = ov.Status
-		h.Version = ov.Version
-		h.Reachable = ov.Status != "Unreachable"
-		if !h.Reachable {
-			h.Error = ov.Load.Unavailable
-		}
-		h.NodesReady, h.NodesTotal = ov.Nodes.Ready, ov.Nodes.Total
-		h.PodsRunning, h.PodsTotal = ov.Pods.Running, ov.Pods.Total
-		h.WorkloadsDegraded, h.WorkloadsDown = ov.Workloads.Degraded, ov.Workloads.Down
-		h.CPUAllocPercent, h.MemAllocPercent = ov.Nodes.CPUPercent, ov.Nodes.MemPercent
-		out = append(out, h)
+		wg.Add(1)
+		go func(i int, id uint) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-time.After(time.Until(deadline)):
+				out[i].Error = "整体探测超出时间预算，未探测"
+				return
+			}
+			type probe struct {
+				ov  *ClusterOverview
+				err error
+			}
+			ch := make(chan probe, 1)
+			go func() {
+				ov, err := s.GetClusterOverview(id)
+				ch <- probe{ov, err}
+			}()
+			budget := clusterHealthPerTimeout
+			if left := time.Until(deadline); left < budget {
+				budget = left
+			}
+			if budget <= 0 {
+				out[i].Error = "整体探测超出时间预算，未探测"
+				return
+			}
+			select {
+			case r := <-ch:
+				if r.err != nil {
+					out[i].Error = r.err.Error()
+					return
+				}
+				if r.ov == nil {
+					out[i].Error = "没有拿到集群概览"
+					return
+				}
+				h := &out[i]
+				h.Status = r.ov.Status
+				h.Version = r.ov.Version
+				h.Reachable = r.ov.Status != "Unreachable"
+				h.Error = ""
+				if !h.Reachable {
+					h.Error = r.ov.Load.Unavailable
+					if h.Error == "" {
+						h.Error = "集群不可达"
+					}
+				}
+				h.NodesReady, h.NodesTotal = r.ov.Nodes.Ready, r.ov.Nodes.Total
+				h.PodsRunning, h.PodsTotal = r.ov.Pods.Running, r.ov.Pods.Total
+				h.WorkloadsDegraded, h.WorkloadsDown = r.ov.Workloads.Degraded, r.ov.Workloads.Down
+				h.CPUAllocPercent, h.MemAllocPercent = r.ov.Nodes.CPUPercent, r.ov.Nodes.MemPercent
+			case <-time.After(budget):
+				// 保持默认的「超时」状态
+			}
+		}(i, c.ID)
 	}
+	wg.Wait()
 	return out, nil
 }
