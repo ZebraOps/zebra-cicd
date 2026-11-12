@@ -26,13 +26,20 @@ func (r *RepoRepository) GetByID(id uint) (*model.Repo, error) {
 	return &repo, nil
 }
 
-// DistinctDepartments 项目里出现过的归属部门（去空、去重、按字母序）。
-func (r *RepoRepository) DistinctDepartments() ([]string, error) {
-	var out []string
+// DeptCount 归属部门 + 项目数。带计数是因为「部门下有几个项目」直接决定这个筛选值有没有意义。
+type DeptCount struct {
+	Name  string `json:"name"`
+	Count int64  `json:"count"`
+}
+
+// DistinctDepartments 项目里出现过的归属部门（去空、按项目数降序）。
+func (r *RepoRepository) DistinctDepartments() ([]DeptCount, error) {
+	var rows []DeptCount
 	err := r.db.Model(&model.Repo{}).
+		Select("repo_department as name, count(*) as count").
 		Where("repo_department IS NOT NULL AND repo_department <> ''").
-		Distinct().Order("repo_department").Pluck("repo_department", &out).Error
-	return out, err
+		Group("repo_department").Order("count desc, repo_department").Scan(&rows).Error
+	return rows, err
 }
 
 func (r *RepoRepository) List() ([]model.Repo, error) {
