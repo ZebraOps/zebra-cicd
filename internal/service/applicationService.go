@@ -485,6 +485,25 @@ func (s *ApplicationService) attachPublishBlockers(apps []model.ApplicationRespo
 	for _, r := range rows {
 		deployOK[r.RepoID] = r.N > 0
 	}
+	// 项目上还有「默认模板」两个字段（项目详情页选的那两个）。
+	// 只认 m2m 表会把这种绑法报成「未绑定」——应用列表一片红，用户以为发不出去。
+	// 两处都算绑定：m2m 是旧的关联表，字段是页面在用的。
+	var defaults []struct {
+		ID                   uint
+		BuildTemplateID      *uint
+		DeploymentTemplateID *uint
+	}
+	s.db.Model(&model.Repo{}).
+		Select("id, build_template_id, deployment_template_id").
+		Where("id IN ?", repoIDs).Scan(&defaults)
+	for _, d := range defaults {
+		if d.BuildTemplateID != nil && *d.BuildTemplateID > 0 {
+			buildOK[d.ID] = true
+		}
+		if d.DeploymentTemplateID != nil && *d.DeploymentTemplateID > 0 {
+			deployOK[d.ID] = true
+		}
+	}
 
 	for i := range apps {
 		a := &apps[i]
