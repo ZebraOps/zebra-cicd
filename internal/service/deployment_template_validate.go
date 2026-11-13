@@ -82,6 +82,11 @@ func normalizeTemplateContentForValidation(content string) string {
 		// 数字型：不能加引号，否则 containerPort/replicas 会被判成字符串
 		"REPLICAS": "1", "SERVICE_PORT": "8000", "HPA_MIN": "1", "HPA_MAX": "3",
 		"HPA_CPU_TARGET": "70", "INITIAL_DELAY": "5", "TIMEOUT_SECONDS": "10",
+		// 探针六件套：数字型必须给纯数字样本，否则端口/阈值会被当成字符串判非法
+		"LIVENESS_INITIAL_DELAY": "300", "LIVENESS_PERIOD": "5", "LIVENESS_TIMEOUT": "2",
+		"LIVENESS_FAILURE": "10", "LIVENESS_SUCCESS": "1",
+		"READINESS_INITIAL_DELAY": "30", "READINESS_PERIOD": "5", "READINESS_TIMEOUT": "2",
+		"READINESS_FAILURE": "10", "READINESS_SUCCESS": "1",
 		// 资源量：必须符合 k8s quantity 正则，否则校验直接判非法
 		"CPU_REQUEST": "100m", "CPU_LIMIT": "200m", "MEM_REQUEST": "128Mi", "MEM_LIMIT": "256Mi",
 		"DEPLOY_TASK_ID": "0",

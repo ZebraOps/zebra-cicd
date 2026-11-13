@@ -93,6 +93,31 @@ func PlaceholdersOf(content string) []string {
 //	IMAGE_TAG / IMAGE_DIGEST     本次发布版本
 //	DEPLOY_TASK_ID / DEPLOYED_AT 本次任务（写进注解留痕）
 //	SERVICE_PORT / HEALTH_PATH / HEALTH_TYPE  应用端口与探活
+// 探针默认值：标准部署模板引用了这 10 个键。参数档里没配（老项目、自定义档）时
+// 用这里的默认值补上，否则渲染出来的清单里是一堆没解析的 {{LIVENESS_...}}，
+// 预览一片红、部署直接失败。
+var probeDefaults = map[string]string{
+	"LIVENESS_INITIAL_DELAY":  "300",
+	"LIVENESS_PERIOD":         "5",
+	"LIVENESS_TIMEOUT":        "2",
+	"LIVENESS_FAILURE":        "10",
+	"LIVENESS_SUCCESS":        "1",
+	"READINESS_INITIAL_DELAY": "30",
+	"READINESS_PERIOD":        "5",
+	"READINESS_TIMEOUT":       "2",
+	"READINESS_FAILURE":       "10",
+	"READINESS_SUCCESS":       "1",
+}
+
+// fillProbeDefaults 只补缺失的键，不动参数档里已经给的值。
+func fillProbeDefaults(vars map[string]string) {
+	for k, v := range probeDefaults {
+		if _, ok := vars[k]; !ok {
+			vars[k] = v
+		}
+	}
+}
+
 func (s *DeployService) BuildDeployVars(task *model.DeployTask) map[string]string {
 	vars := map[string]string{}
 
@@ -129,11 +154,17 @@ func (s *DeployService) BuildDeployVars(task *model.DeployTask) map[string]strin
 		if app.ImageName != "" {
 			vars["IMAGE_NAME"] = app.ImageName
 		}
+		// 应用没配端口/探活路径时给默认值：标准模板的探针要 port + path，
+		// 留空会让 {{SERVICE_PORT}} 变成未解析占位符，预览一片红。
 		if app.ListenPort > 0 {
 			vars["SERVICE_PORT"] = strconv.Itoa(app.ListenPort)
+		} else {
+			vars["SERVICE_PORT"] = "3000"
 		}
 		if app.HealthCheckURL != "" {
 			vars["HEALTH_PATH"] = app.HealthCheckURL
+		} else {
+			vars["HEALTH_PATH"] = "/healthy"
 		}
 		if app.HealthCheckType != "" {
 			vars["HEALTH_TYPE"] = app.HealthCheckType
@@ -234,6 +265,7 @@ func (s *DeployService) BuildDeployVars(task *model.DeployTask) map[string]strin
 			vars[k] = v
 		}
 	}
+	fillProbeDefaults(vars)
 
 	return vars
 }
