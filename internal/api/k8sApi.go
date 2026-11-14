@@ -437,6 +437,34 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, list)
 			})
 
+			// 调整 HPA（min/max 副本 + CPU 阈值）
+			clusters.PUT("/:id/hpas/:name", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				var req service.HPAUpdateRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					types.Error(c, http.StatusBadRequest, err.Error())
+					return
+				}
+				ns := req.Namespace
+				if ns == "" {
+					ns = c.Query("namespace")
+				}
+				if ns == "" {
+					ns = "default"
+				}
+				res, err := svc.UpdateHPA(uint(id), ns, c.Param("name"), req)
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, err.Error())
+					return
+				}
+				audit(c, "hpa.update", "hpa", c.Param("name"), res.Message, "success", uint(id), 0, ns)
+				types.Success(c, res)
+			})
+
 			// 调整副本数（Deployment / StatefulSet）
 			clusters.POST("/:id/workloads/:kind/:name/scale", func(c *gin.Context) {
 				if !requireCap(c) {

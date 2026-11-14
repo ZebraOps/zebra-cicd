@@ -15,12 +15,14 @@ import (
 
 // HPAItem 自动伸缩配置
 type HPAItem struct {
-	Name            string   `json:"name"`
-	Namespace       string   `json:"namespace"`
-	TargetKind      string   `json:"target_kind"`
-	TargetName      string   `json:"target_name"`
-	MinReplicas     int32    `json:"min_replicas"`
-	MaxReplicas     int32    `json:"max_replicas"`
+	Name        string `json:"name"`
+	Namespace   string `json:"namespace"`
+	TargetKind  string `json:"target_kind"`
+	TargetName  string `json:"target_name"`
+	MinReplicas int32  `json:"min_replicas"`
+	MaxReplicas int32  `json:"max_replicas"`
+	// CPUTarget 现有 CPU 利用率阈值；非 CPU 指标时为 0，前端据此决定预填什么
+	CPUTarget       int32    `json:"cpu_target"`
 	CurrentReplicas int32    `json:"current_replicas"`
 	DesiredReplicas int32    `json:"desired_replicas"`
 	Metrics         []string `json:"metrics"`    // 例如 cpu 45%/70%
@@ -65,7 +67,7 @@ func (s *K8SService) ListHPAs(clusterID uint, namespace string) ([]HPAItem, erro
 		out = append(out, HPAItem{
 			Name: h.Name, Namespace: h.Namespace,
 			TargetKind: h.Spec.ScaleTargetRef.Kind, TargetName: h.Spec.ScaleTargetRef.Name,
-			MinReplicas: min, MaxReplicas: h.Spec.MaxReplicas,
+			MinReplicas: min, MaxReplicas: h.Spec.MaxReplicas, CPUTarget: hpaCPUTarget(h),
 			CurrentReplicas: h.Status.CurrentReplicas, DesiredReplicas: h.Status.DesiredReplicas,
 			Metrics: hpaMetrics(h), Conditions: hpaConditions(h), Diagnosis: hpaDiagnosis(h, cs),
 			Age: formatAge(now.Sub(h.CreationTimestamp.Time)),
@@ -73,6 +75,140 @@ func (s *K8SService) ListHPAs(clusterID uint, namespace string) ([]HPAItem, erro
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// HPAUpdateRequest 是「调整自动伸缩」的入参。三个数值都可以只改一部分。
+type HPAUpdateRequest struct {
+	Namespace   string `json:"namespace"`
+	MinReplicas *int32 `json:"min_replicas"`
+	MaxReplicas *int32 `json:"max_replicas"`
+	CPUTarget   *int32 `json:"cpu_target"`
+	DryRun      bool   `json:"dry_run"`
+}
+
+type HPAUpdateResult struct {
+	Name        string `json:"name"`
+	Namespace   string `json:"namespace"`
+	MinReplicas int32  `json:"min_replicas"`
+	MaxReplicas int32  `json:"max_replicas"`
+	CPUTarget   int32  `json:"cpu_target"`
+	PrevMin     int32  `json:"prev_min"`
+	PrevMax     int32  `json:"prev_max"`
+	PrevCPU     int32  `json:"prev_cpu"`
+	Applied     bool   `json:"applied"`
+	Message     string `json:"message"`
+}
+
+// UpdateHPA 改 HPA 的 min/max 和 CPU 阈值。
+//
+// 只动这三个值：指标类型（CPU/内存/自定义）不在这里换——换成非 CPU 指标要重建
+// metrics 结构，和「调个数」不是一回事，混在一起容易把别人配的 QPS 指标抹掉。
+func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUpdateRequest) (*HPAUpdateResult, error) {
+	cs, err := s.clientset(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	h, err := cs.AutoscalingV2().HorizontalPodAutoscalers(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("获取 HPA %s/%s 失败: %w", namespace, name, err)
+	}
+
+	res := &HPAUpdateResult{Name: h.Name, Namespace: h.Namespace, PrevMax: h.Spec.MaxReplicas}
+	if h.Spec.MinReplicas != nil {
+		res.PrevMin = *h.Spec.MinReplicas
+	}
+	res.PrevCPU = hpaCPUTarget(h)
+
+	min := res.PrevMin
+	max := res.PrevMax
+	cpu := res.PrevCPU
+	if req.MinReplicas != nil {
+		min = *req.MinReplicas
+	}
+	if req.MaxReplicas != nil {
+		max = *req.MaxReplicas
+	}
+	if req.CPUTarget != nil {
+		cpu = *req.CPUTarget
+	}
+	if min < 0 {
+		return nil, fmt.Errorf("最小副本不能小于 0（收到 %d）", min)
+	}
+	if max < 1 {
+		return nil, fmt.Errorf("最大副本不能小于 1（收到 %d）", max)
+	}
+	if max > 500 {
+		return nil, fmt.Errorf("最大副本不能超过 500（收到 %d）", max)
+	}
+	if min > max {
+		return nil, fmt.Errorf("最小副本 %d 不能大于最大副本 %d", min, max)
+	}
+	if req.CPUTarget != nil && (cpu < 1 || cpu > 100) {
+		return nil, fmt.Errorf("CPU 阈值要在 1–100 之间（收到 %d）", cpu)
+	}
+
+	if res.PrevMin == min && res.PrevMax == max && res.PrevCPU == cpu {
+		res.MinReplicas, res.MaxReplicas, res.CPUTarget = min, max, cpu
+		res.Message = "三个值都没变，无需调整"
+		return res, nil
+	}
+
+	h.Spec.MinReplicas = &min
+	h.Spec.MaxReplicas = max
+	if req.CPUTarget != nil {
+		setHPACPUMetric(h, cpu)
+	}
+
+	opts := metav1.UpdateOptions{}
+	if req.DryRun {
+		opts.DryRun = []string{metav1.DryRunAll}
+	}
+	if _, err := cs.AutoscalingV2().HorizontalPodAutoscalers(namespace).Update(ctx, h, opts); err != nil {
+		return nil, fmt.Errorf("更新 HPA 失败: %w", err)
+	}
+
+	res.MinReplicas, res.MaxReplicas, res.CPUTarget = min, max, cpu
+	res.Applied = !req.DryRun
+	if req.DryRun {
+		res.Message = fmt.Sprintf("校验通过：%d–%d 副本、CPU %d%%（集群侧 DryRun，未落盘）", min, max, cpu)
+	} else {
+		res.Message = fmt.Sprintf("已更新：副本 %d–%d（原 %d–%d）、CPU %d%%（原 %d%%）",
+			min, max, res.PrevMin, res.PrevMax, cpu, res.PrevCPU)
+	}
+	return res, nil
+}
+
+// hpaCPUTarget 读现有 CPU 利用率阈值；没有 CPU 指标时返回 0。
+func hpaCPUTarget(h *autoscalingv2.HorizontalPodAutoscaler) int32 {
+	for i := range h.Spec.Metrics {
+		m := h.Spec.Metrics[i]
+		if m.Type == autoscalingv2.ResourceMetricSourceType && m.Resource != nil && m.Resource.Name == corev1.ResourceCPU {
+			if m.Resource.Target.Type == autoscalingv2.UtilizationMetricType && m.Resource.Target.AverageUtilization != nil {
+				return *m.Resource.Target.AverageUtilization
+			}
+		}
+	}
+	return 0
+}
+
+// setHPACPUMetric 改 CPU 阈值：已有 CPU 指标就地改，没有就追加一条。
+func setHPACPUMetric(h *autoscalingv2.HorizontalPodAutoscaler, target int32) {
+	util := autoscalingv2.UtilizationMetricType
+	for i := range h.Spec.Metrics {
+		m := &h.Spec.Metrics[i]
+		if m.Type == autoscalingv2.ResourceMetricSourceType && m.Resource != nil && m.Resource.Name == corev1.ResourceCPU {
+			m.Resource.Target = autoscalingv2.MetricTarget{Type: util, AverageUtilization: &target}
+			return
+		}
+	}
+	h.Spec.Metrics = append(h.Spec.Metrics, autoscalingv2.MetricSpec{
+		Type: autoscalingv2.ResourceMetricSourceType,
+		Resource: &autoscalingv2.ResourceMetricSource{
+			Name:   corev1.ResourceCPU,
+			Target: autoscalingv2.MetricTarget{Type: util, AverageUtilization: &target},
+		},
+	})
 }
 
 func hpaMetrics(h *autoscalingv2.HorizontalPodAutoscaler) []string {
