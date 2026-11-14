@@ -155,6 +155,9 @@ func (s *DeployService) createTaskRecord(t *model.DeployTask) error {
 		t.Message = "任务已创建，排队等待执行"
 	}
 
+	// 落库前先把参数快照拍好：之后参数模板改了，这条任务的记录也不会变。
+	s.SnapshotTaskParams(t)
+
 	if err := s.db.Create(t).Error; err != nil {
 		// 预检查有并发窗口，兜底靠部分唯一索引 uniq_active_task_per_env
 		if strings.Contains(err.Error(), "uniq_active_task_per_env") {

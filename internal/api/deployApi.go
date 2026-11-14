@@ -206,6 +206,11 @@ func getDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusNotFound, "task not found")
 		return
 	}
+	// 老任务没有参数快照（这个字段后加的），现算一份塞进响应，不写库：
+	// 历史记录保持原样，详情页也能看到当时那套参数。
+	if t.BuildParams == "" || t.DeployParams == "" {
+		svc.SnapshotTaskParams(t)
+	}
 	// 必须走统一信封：前端 axios 拦截器只把 code=200 当成功，
 	// 裸 JSON 会被判成错误，于是「详情抽屉自动刷新」永远拿不到新数据。
 	types.Success(c, t)

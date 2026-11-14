@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
@@ -219,6 +220,38 @@ func placeholderKeyOK(k string) bool {
 
 // buildParams 构建参数模板的键值（项目 → 应用，环境级覆盖不参与构建）。
 // 这些键会变成 Jenkins 任务的 String 参数，pipeline 里可以直接 params.BUILD_PATH。
+// SnapshotTaskParams 把这条任务「实际生效的」构建参数与部署参数拍成 JSON 快照, 存进任务行。
+// 目的有两个：详情页能直接看出这次用了几副本 / 探针多少秒；参数模板以后改了,
+// 历史任务也不会跟着变，排障时不会被误导。
+func (s *DeployService) SnapshotTaskParams(t *model.DeployTask) {
+	repoID := uint(0)
+	if repo, err := s.repoForTask(t); err == nil {
+		repoID = repo.ID
+	}
+
+	build := s.buildParams(repoID, t.ProjectID)
+	deploy := s.deploymentParams(repoID, t.ProjectID, t.EnvID)
+	fillProbeDefaults(deploy)
+
+	// 端口和探活路径来自应用配置，参数模板里没有，补进去才看得懂探针在探谁
+	var app model.Application
+	if err := s.db.First(&app, t.ProjectID).Error; err == nil {
+		if app.ListenPort > 0 {
+			deploy["SERVICE_PORT"] = strconv.Itoa(app.ListenPort)
+		}
+		if app.HealthCheckURL != "" {
+			deploy["HEALTH_PATH"] = app.HealthCheckURL
+		}
+	}
+
+	if b, err := json.Marshal(build); err == nil {
+		t.BuildParams = string(b)
+	}
+	if d, err := json.Marshal(deploy); err == nil {
+		t.DeployParams = string(d)
+	}
+}
+
 func (s *DeployService) buildParams(repoID, appID uint) map[string]string {
 	out := map[string]string{}
 	apply := func(tplID *uint) {

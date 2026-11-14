@@ -51,6 +51,12 @@ type DeployTask struct {
 	BatchSeq       int    `gorm:"comment:批次内序号(从1开始)" json:"batch_seq"`
 	BatchOnFailure string `gorm:"size:20;comment:批次失败策略(stop/continue)" json:"batch_on_failure"`
 
+	// BuildParams / DeployParams 是这条任务实际生效的参数快照（JSON 对象）。
+	// 之前详情只有状态和镜像，用户想知道「这次几副本、探针多少秒」只能去翻模板；
+	// 参数模板以后被改掉，历史任务也还能看出当时到底用了什么。
+	BuildParams  string `gorm:"type:jsonb;comment:构建参数快照(JSON)" json:"build_params"`
+	DeployParams string `gorm:"type:jsonb;comment:部署参数快照(JSON)" json:"deploy_params"`
+
 	// JenkinsBuildNumber 记录本次发布会话对应的 Jenkins 构建号。
 	// 没有它就没法去 Jenkins 取 console 日志，页面上的「构建日志」也打不开。
 	JenkinsBuildNumber int `gorm:"comment:Jenkins构建号" json:"jenkins_build_number"`
