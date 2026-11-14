@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/core"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
@@ -44,6 +45,12 @@ type WorkloadSummary struct {
 	MemLimitBytes *int64   `json:"mem_limit_bytes,omitempty"`
 	CPUPercent    *float64 `json:"cpu_percent,omitempty"`
 	MemPercent    *float64 `json:"mem_percent,omitempty"`
+
+	// 谁在管它的副本数：被 HPA 接管时手动改副本一定会被拉回区间内，
+	// 列表里就得能看出来，别让人改完再问「为什么又变回去了」。
+	HPAName string `json:"hpa_name,omitempty"`
+	HPAMin  int32  `json:"hpa_min,omitempty"`
+	HPAMax  int32  `json:"hpa_max,omitempty"`
 }
 
 // PodDetail Pod 粒度信息（比 types.PodInfo 多了重启次数、退出码、容器列表）
@@ -200,6 +207,26 @@ func (s *K8SService) ListWorkloads(clusterID uint, namespace string) ([]Workload
 		if out[i].MemLimitBytes != nil && *out[i].MemLimitBytes > 0 {
 			p := float64(mem) / float64(*out[i].MemLimitBytes) * 100
 			out[i].MemPercent = &p
+		}
+	}
+
+	// 标出被 HPA 接管的工作负载：查一次 HPA 列表就够，不按行查
+	if hpas, err := clientset.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		type key struct{ ns, kind, name string }
+		managed := map[key]*autoscalingv2.HorizontalPodAutoscaler{}
+		for i := range hpas.Items {
+			h := &hpas.Items[i]
+			managed[key{h.Namespace, strings.ToLower(h.Spec.ScaleTargetRef.Kind), h.Spec.ScaleTargetRef.Name}] = h
+		}
+		for i := range out {
+			if h, ok := managed[key{out[i].Namespace, strings.ToLower(out[i].Kind), out[i].Name}]; ok {
+				out[i].HPAName = h.Name
+				out[i].HPAMax = h.Spec.MaxReplicas
+				out[i].HPAMin = 1
+				if h.Spec.MinReplicas != nil {
+					out[i].HPAMin = *h.Spec.MinReplicas
+				}
+			}
 		}
 	}
 	return out, nil
