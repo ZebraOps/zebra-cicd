@@ -84,6 +84,10 @@ type RepoQueryConditions struct {
 	// GitServerID 非 nil 时按来源站点过滤。0 是有效值，表示「无来源」
 	// （手工新增的历史数据 git_server_id=0），所以这里必须用指针区分「没传筛选」和「筛 0」。
 	GitServerID *uint `json:"git_server_id"`
+	// 项目级管控：RestrictRepos=true 时只返回 AllowedRepoIDs 里的项目。
+	// 用单独布尔量而不是「ids 为空就不筛」——ids 为空恰恰表示「一个都不许看」。
+	RestrictRepos   bool   `json:"-"`
+	AllowedRepoIDs  []uint `json:"-"`
 }
 
 type ServerQueryConditions struct {

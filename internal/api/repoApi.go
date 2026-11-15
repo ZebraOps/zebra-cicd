@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"github.com/ZebraOps/ZebraCICD/internal/service"
@@ -81,6 +82,22 @@ func ListReposHandler(c *gin.Context, svc *service.RepoService) {
 		Department: department,
 		Language:   language,
 		Manager:    manager,
+	}
+
+	// 项目级管控：网关按角色授权算出「能看哪些项目」写在 header 里。
+	// "*" = 不限；空串 = 一个都没有；未传 = 内部直连，按不限处理。
+	if raw, ok := c.Request.Header["X-Allowed-Repos"]; ok && len(raw) > 0 {
+		val := strings.TrimSpace(raw[0])
+		if val != "*" {
+			conditions.RestrictRepos = true
+			if val != "" {
+				for _, part := range strings.Split(val, ",") {
+					if id, err := strconv.ParseUint(strings.TrimSpace(part), 10, 64); err == nil {
+						conditions.AllowedRepoIDs = append(conditions.AllowedRepoIDs, uint(id))
+					}
+				}
+			}
+		}
 	}
 
 	// 仓库来源：git_server_id=0 是「无来源（手工新增）」，是有效筛选值，

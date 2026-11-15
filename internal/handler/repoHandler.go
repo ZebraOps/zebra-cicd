@@ -101,6 +101,14 @@ func (r *RepoRepository) ListWithConditions(conditions types.RepoQueryConditions
 		db = db.Where("e_name LIKE ?", "%"+conditions.EName+"%")
 	}
 
+	if conditions.RestrictRepos {
+		if len(conditions.AllowedRepoIDs) == 0 {
+			// 没有任何项目授权：直接返回空结果，别让 SQL 走到 IN ()
+			return []model.RepoResp{}, 0, nil
+		}
+		db = db.Where("id IN ?", conditions.AllowedRepoIDs)
+	}
+
 	if conditions.Department != "" {
 		db = db.Where("repo_department LIKE ?", "%"+conditions.Department+"%")
 	}
