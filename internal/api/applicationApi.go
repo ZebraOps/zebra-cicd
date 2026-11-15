@@ -28,6 +28,11 @@ func CreateApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 		return
 	}
 
+	// 项目级管控：只能在授权项目下建应用
+	if restrict, repoIDs := repoScope(c); restrict && !containsUint(repoIDs, req.RepoID) {
+		denyOutOfScope(c)
+		return
+	}
 	application, err := svc.CreateApplication(&req)
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
@@ -61,6 +66,7 @@ func ListApplicationsHandler(c *gin.Context, svc *service.ApplicationService) {
 			types.Error(c, http.StatusInternalServerError, err.Error())
 			return
 		}
+		applications = filterAppsInScope(c, applications)
 		if applications == nil {
 			applications = []model.ApplicationResponse{}
 		}
@@ -74,6 +80,11 @@ func ListApplicationsHandler(c *gin.Context, svc *service.ApplicationService) {
 		return
 	}
 
+	// 项目级管控：查别人的仓库应用等于越权，直接挡
+	if restrict, repoIDs := repoScope(c); restrict && !containsUint(repoIDs, uint(repoID)) {
+		denyOutOfScope(c)
+		return
+	}
 	applications, err := svc.ListApplicationsByRepoID(uint(repoID))
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
@@ -102,6 +113,10 @@ func GetApplicationByIDHandler(c *gin.Context, svc *service.ApplicationService) 
 		return
 	}
 
+	// 项目级管控：应用所属项目不在授权范围内直接 403
+	if !ensureApplicationInScope(c, svc, uint(id)) {
+		return
+	}
 	application, err := svc.GetApplicationByID(uint(id))
 	if err != nil {
 		types.Error(c, http.StatusNotFound, "application not found")
@@ -129,6 +144,11 @@ func UpdateApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 	id, err := strconv.Atoi(idStr)
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+
+	// 项目级管控：应用所属项目不在授权范围内直接 403
+	if !ensureApplicationInScope(c, svc, uint(id)) {
 		return
 	}
 
@@ -166,6 +186,10 @@ func DeleteApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 		return
 	}
 
+	// 项目级管控：应用所属项目不在授权范围内直接 403
+	if !ensureApplicationInScope(c, svc, uint(id)) {
+		return
+	}
 	if err := svc.DeleteApplication(uint(id)); err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -224,6 +248,10 @@ func ListApplicationDeploymentsHandler(c *gin.Context, svc *service.ApplicationS
 		return
 	}
 
+	// 项目级管控：按应用查询也要看归属
+	if !ensureApplicationInScope(c, svc, uint(appID)) {
+		return
+	}
 	deployments, err := svc.ListDeploymentsByApplicationID(uint(appID))
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
@@ -252,6 +280,10 @@ func GetApplicationDeploymentByIDHandler(c *gin.Context, svc *service.Applicatio
 		return
 	}
 
+	// 项目级管控：应用所属项目不在授权范围内直接 403
+	if !ensureApplicationInScope(c, svc, uint(id)) {
+		return
+	}
 	deployment, err := svc.GetApplicationDeploymentByID(uint(id))
 	if err != nil {
 		types.Error(c, http.StatusNotFound, "deployment not found")
@@ -328,6 +360,13 @@ func CopyApplicationDeploymentHandler(c *gin.Context, svc *service.ApplicationSe
 		return
 	}
 
+	// 项目级管控：源部署配置所属应用要在授权范围内
+	if dep, e := svc.GetApplicationDeploymentByID(uint(id)); e == nil {
+		if !ensureApplicationInScope(c, svc, dep.ApplicationID) {
+			return
+		}
+	}
+
 	var req struct {
 		TargetEnvironmentIDs []uint `json:"target_environment_ids"`
 	}
@@ -400,6 +439,16 @@ func ListDeploymentsByEnvironmentHandler(c *gin.Context, svc *service.Applicatio
 		return
 	}
 
+	if restrict, repoIDs := repoScope(c); restrict {
+		out := make([]model.ApplicationDeployment, 0, len(deployments))
+		for _, d := range deployments {
+			if app, e := svc.GetApplicationByID(d.ApplicationID); e == nil && containsUint(repoIDs, app.RepoID) {
+				out = append(out, d)
+			}
+		}
+		deployments = out
+	}
+
 	types.Success(c, deployments)
 }
 
@@ -453,4 +502,47 @@ func RegisterApplicationRoutes(r *gin.Engine, svc *service.ApplicationService) {
 			ListDeploymentHistoryHandler(c, svc)
 		})
 	}
+}
+
+// filterAppsInScope 按 X-Allowed-Repos 裁剪应用列表；不限时原样返回。
+func filterAppsInScope(c *gin.Context, apps []model.ApplicationResponse) []model.ApplicationResponse {
+	restrict, repoIDs := repoScope(c)
+	if !restrict {
+		return apps
+	}
+	out := make([]model.ApplicationResponse, 0, len(apps))
+	for _, a := range apps {
+		if containsUint(repoIDs, a.RepoID) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func containsUint(list []uint, v uint) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureApplicationInScope 应用级校验：先查应用所属仓库，再看是否在授权范围内。
+// 返回 false 表示已经写过响应。
+func ensureApplicationInScope(c *gin.Context, svc *service.ApplicationService, appID uint) bool {
+	restrict, repoIDs := repoScope(c)
+	if !restrict {
+		return true
+	}
+	app, err := svc.GetApplicationByID(appID)
+	if err != nil {
+		types.Error(c, http.StatusNotFound, "应用不存在")
+		return false
+	}
+	if !containsUint(repoIDs, app.RepoID) {
+		denyOutOfScope(c)
+		return false
+	}
+	return true
 }

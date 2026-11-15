@@ -31,6 +31,11 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	// 项目级管控：先确认这个应用所属项目在授权范围内，再看配置
+	if !ensureAppInScope(c, svc, req.ProjectID) {
+		return
+	}
+
 	// 只强制「应用 + 环境 + 集群」三件事：
 	// Jenkins 任务名、镜像、模板都由「应用 × 环境」的部署配置解析，不该让调用方手填。
 	if req.ProjectID == 0 || req.EnvID == 0 {
@@ -124,6 +129,13 @@ func createBatchHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	req.Operator = currentUserName(c)
 
+	// 项目级管控：批量里只要有一个应用不在范围内，整批拒绝（避免半批成功）
+	for _, appID := range req.ApplicationIDs {
+		if !ensureAppInScope(c, svc, appID) {
+			return
+		}
+	}
+
 	batchID, taskIDs, err := svc.CreateBatch(req)
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
@@ -134,6 +146,10 @@ func createBatchHandler(c *gin.Context, svc *service.DeployService) {
 
 // getBatchHandler 批次详情：按序号返回全部任务及其状态
 func getBatchHandler(c *gin.Context, svc *service.DeployService) {
+	// 项目级管控：整个批次都要在授权范围内
+	if !ensureBatchInScope(c, svc, c.Param("batchID")) {
+		return
+	}
 	tasks, err := svc.ListBatch(c.Param("batchID"))
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
@@ -168,6 +184,10 @@ func getBatchHandler(c *gin.Context, svc *service.DeployService) {
 
 // cancelBatchHandler 取消整个批次
 func cancelBatchHandler(c *gin.Context, svc *service.DeployService) {
+	// 项目级管控：整个批次都要在授权范围内
+	if !ensureBatchInScope(c, svc, c.Param("batchID")) {
+		return
+	}
 	n, err := svc.CancelBatch(c.Param("batchID"), currentUserName(c))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
@@ -201,6 +221,10 @@ func getDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	// 项目级管控：任务所属项目不在授权范围内直接 403
+	if !ensureTaskInScope(c, svc, uint(id)) {
+		return
+	}
 	t, err := svc.GetTask(uint(id))
 	if err != nil {
 		types.Error(c, http.StatusNotFound, "task not found")
@@ -243,7 +267,18 @@ func listDeployTasksHandler(c *gin.Context, svc *service.DeployService) {
 	projectID, _ := strconv.Atoi(c.Query("project_id"))
 	envID, _ := strconv.Atoi(c.Query("env_id"))
 
-	tasks, total, err := svc.ListTasks(c.Query("status"), uint(projectID), uint(envID), page, size)
+	// 项目级管控：受限账号只看得到自己项目的发布记录
+	restrict, repoIDs := repoScope(c)
+	var allowedAppIDs []uint
+	if restrict {
+		ids, err := svc.AppIDsByRepos(repoIDs)
+		if err != nil {
+			types.Error(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		allowedAppIDs = ids
+	}
+	tasks, total, err := svc.ListTasksScoped(c.Query("status"), uint(projectID), uint(envID), page, size, restrict, allowedAppIDs)
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -269,6 +304,10 @@ func getDeployTaskEventsHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	// 项目级管控：任务所属项目不在授权范围内直接 403
+	if !ensureTaskInScope(c, svc, uint(id)) {
+		return
+	}
 	events, err := svc.GetTaskEvents(uint(id))
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
@@ -296,6 +335,10 @@ func redeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	// 项目级管控：任务所属项目不在授权范围内直接 403
+	if !ensureTaskInScope(c, svc, uint(id)) {
+		return
+	}
 	task, err := svc.Redeploy(uint(id))
 	if err != nil {
 		types.Error(c, http.StatusInternalServerError, err.Error())
@@ -319,6 +362,10 @@ func getDeployTaskLogsHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	// 项目级管控：任务所属项目不在授权范围内直接 403
+	if !ensureTaskInScope(c, svc, uint(id)) {
+		return
+	}
 	logText, source, err := svc.GetBuildLog(uint(id))
 	if err != nil {
 		// 找不到日志不是 500：任务可能还没触发构建，这是可解释的 404
@@ -345,6 +392,10 @@ func getDeployPreflightHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	// 项目级管控：别人的应用不给解析发布参数
+	if !ensureAppInScope(c, svc, uint(appID)) {
+		return
+	}
 	pre, err := svc.ResolvePreflight(uint(appID), uint(envID))
 	if err != nil {
 		types.Error(c, http.StatusNotFound, err.Error())
@@ -364,6 +415,10 @@ func getPreviousSuccessHandler(c *gin.Context, svc *service.DeployService) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	// 项目级管控：回滚目标查询也算读别人的数据
+	if !ensureTaskInScope(c, svc, uint(id)) {
 		return
 	}
 	prev, err := svc.PreviousSuccessFor(uint(id))
@@ -389,6 +444,10 @@ func rollbackDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	// 项目级管控：回滚目标/来源任务任一不在授权范围内都不许动
+	if !ensureTaskInScope(c, svc, uint(id)) {
+		return
+	}
 	sourceID := uint(id)
 	if c.Query("target") == "previous" {
 		prev, e := svc.PreviousSuccessFor(uint(id))
@@ -425,6 +484,10 @@ func previewDeployHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 项目级管控：预览也会渲染别人的配置，必须挡
+	if !ensureAppInScope(c, svc, req.ProjectID) {
+		return
+	}
 	res, err := svc.PreviewDeployment(req)
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
@@ -444,6 +507,10 @@ func cancelDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	// 项目级管控：任务所属项目不在授权范围内直接 403
+	if !ensureTaskInScope(c, svc, uint(id)) {
 		return
 	}
 	if err := svc.CancelTask(uint(id), currentUserName(c)); err != nil {
@@ -466,6 +533,10 @@ func listVersionsHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
 		return
 	}
+	// 项目级管控：版本列表也属于任务所属项目的数据
+	if !ensureTaskInScope(c, svc, uint(id)) {
+		return
+	}
 	items, err := svc.ListVersions(uint(id), 20)
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
@@ -481,6 +552,10 @@ func retryBatchHandler(c *gin.Context, svc *service.DeployService) {
 		FromSeq int `json:"from_seq"`
 	}
 	_ = c.ShouldBindJSON(&req)
+	// 项目级管控：整个批次都要在授权范围内
+	if !ensureBatchInScope(c, svc, c.Param("batchID")) {
+		return
+	}
 	n, first, err := svc.RetryBatchFrom(c.Param("batchID"), req.FromSeq)
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
@@ -496,6 +571,10 @@ func reorderBatchHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 项目级管控：批次里不许出现别人的任务
+	if !ensureBatchInScope(c, svc, c.Param("batchID")) {
 		return
 	}
 	if err := svc.ReorderBatch(c.Param("batchID"), req.TaskIDs); err != nil {

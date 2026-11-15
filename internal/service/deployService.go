@@ -222,6 +222,68 @@ func (s *DeployService) ListTasks(status string, projectID, envID uint, page, si
 	return tasks, total, nil
 }
 
+// ListTasksScoped 在 ListTasks 之上加一层项目级过滤。
+// restrict=false 时等价于 ListTasks；restrict=true 且 allowedAppIDs 为空 → 直接空结果。
+// 用应用 id 而不是仓库 id：任务表只有 project_id（应用），没有仓库字段。
+func (s *DeployService) ListTasksScoped(status string, projectID, envID uint, page, size int,
+	restrict bool, allowedAppIDs []uint) ([]model.DeployTask, int64, error) {
+	if !restrict {
+		return s.ListTasks(status, projectID, envID, page, size)
+	}
+	if len(allowedAppIDs) == 0 {
+		return []model.DeployTask{}, 0, nil
+	}
+	base := func() *gorm.DB {
+		q := s.db.Model(&model.DeployTask{}).Where("project_id IN ?", allowedAppIDs)
+		if status != "" {
+			q = q.Where("status = ?", status)
+		}
+		if projectID > 0 {
+			q = q.Where("project_id = ?", projectID)
+		}
+		if envID > 0 {
+			q = q.Where("env_id = ?", envID)
+		}
+		return q
+	}
+
+	var total int64
+	if err := base().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var tasks []model.DeployTask
+	if err := base().Order("id DESC").Offset((page - 1) * size).Limit(size).Find(&tasks).Error; err != nil {
+		return nil, 0, err
+	}
+	return tasks, total, nil
+}
+
+// AppRepoID 返回应用所属项目（仓库）id，用于项目级权限校验。
+func (s *DeployService) AppRepoID(appID uint) (uint, error) {
+	var app model.Application
+	if err := s.db.Select("id", "repo_id").First(&app, appID).Error; err != nil {
+		return 0, err
+	}
+	return app.RepoID, nil
+}
+
+// AppIDsByRepos 把「允许的项目 id」换成「允许的应用 id」列表。
+func (s *DeployService) AppIDsByRepos(repoIDs []uint) ([]uint, error) {
+	if len(repoIDs) == 0 {
+		return nil, nil
+	}
+	var ids []uint
+	if err := s.db.Model(&model.Application{}).Where("repo_id IN ?", repoIDs).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// GetTaskByID 是 GetTask 的别名，供权限校验层调用（保持 handler 层语义清晰）。
+func (s *DeployService) GetTaskByID(id uint) (*model.DeployTask, error) {
+	return s.GetTask(id)
+}
+
 // GetTaskEvents 返回一个任务的状态迁移时间线（按发生顺序）。
 func (s *DeployService) GetTaskEvents(taskID uint) ([]model.DeployTaskEvent, error) {
 	var events []model.DeployTaskEvent

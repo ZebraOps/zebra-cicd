@@ -140,6 +140,11 @@ func GetRepoByIDHandler(c *gin.Context, svc *service.RepoService) {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
 		return
 	}
+	// 项目级管控：不在授权范围内的项目，读改删一律挡掉
+	if restrict, repoIDs := repoScope(c); restrict && !containsUint(repoIDs, uint(id)) {
+		denyOutOfScope(c)
+		return
+	}
 	repo, err := svc.GetRepoByID(uint(id))
 	if err != nil {
 		types.Error(c, http.StatusNotFound, "repo not found")
@@ -170,6 +175,11 @@ func UpdateRepoHandler(c *gin.Context, svc *service.RepoService) {
 		return
 	}
 
+	// 项目级管控：不在授权范围内的项目，读改删一律挡掉
+	if restrict, repoIDs := repoScope(c); restrict && !containsUint(repoIDs, uint(id)) {
+		denyOutOfScope(c)
+		return
+	}
 	// 检查仓库是否存在
 	existingRepo, err := svc.GetRepoByID(uint(id))
 	if err != nil {
