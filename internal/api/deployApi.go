@@ -2,11 +2,13 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/ZebraCICD/internal/platformconfig"
 	"github.com/ZebraOps/ZebraCICD/internal/service"
 	"github.com/ZebraOps/ZebraCICD/internal/types"
 	"github.com/gin-gonic/gin"
@@ -134,6 +136,14 @@ func createBatchHandler(c *gin.Context, svc *service.DeployService) {
 		if !ensureAppInScope(c, svc, appID) {
 			return
 		}
+	}
+
+	// 批量上限走平台配置：串行执行时大批次会长时间占住队列，
+	// 超限直接拒绝并提示拆批（比让用户等半小时再失败好）
+	if maxBatch := platformconfig.Int(platformconfig.Key.MaxBatchSize, 20); maxBatch > 0 && len(req.ApplicationIDs) > maxBatch {
+		types.Error(c, http.StatusBadRequest,
+			fmt.Sprintf("一次最多批量发布 %d 个应用（本次 %d 个），请拆成多批", maxBatch, len(req.ApplicationIDs)))
+		return
 	}
 
 	batchID, taskIDs, err := svc.CreateBatch(req)

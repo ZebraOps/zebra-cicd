@@ -1,0 +1,132 @@
+// Package platformconfig 读平台配置中心（/internal/settings/effective），30 秒 TTL。
+//
+// 为什么不做成完整配置框架：CICD 只有两个值要热改（批量上限、僵死任务阈值），
+// 为一个两位数的取值引入 schema 注册、监听、版本协商是过度设计。
+// 请求到来时按 TTL 判断要不要拉一次，没有请求就不花资源。
+package platformconfig
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const defaultURL = "http://127.0.0.1:4125/internal/settings/effective"
+
+var (
+	mu        sync.Mutex
+	cache     = map[string]string{}
+	fetchedAt time.Time
+	lastErr   string
+	ttl       = 30 * time.Second
+)
+
+func init() {
+	if v := os.Getenv("ZEBRA_CONFIG_TTL_SECONDS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			ttl = time.Duration(n) * time.Second
+		}
+	}
+}
+
+func refreshLocked() {
+	token := os.Getenv("ZEBRA_INTERNAL_TOKEN")
+	if token == "" {
+		lastErr = "未配置 ZEBRA_INTERNAL_TOKEN，用代码默认值"
+		fetchedAt = time.Now()
+		return
+	}
+	base := os.Getenv("ZEBRA_SETTINGS_URL")
+	if base == "" {
+		base = defaultURL
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		lastErr = err.Error()
+		fetchedAt = time.Now()
+		return
+	}
+	q := u.Query()
+	q.Set("service", "cicd")
+	u.RawQuery = q.Encode()
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		lastErr = err.Error()
+		fetchedAt = time.Now()
+		return
+	}
+	req.Header.Set("X-Internal-Token", token)
+	resp, err := client.Do(req)
+	if err != nil {
+		lastErr = err.Error()
+		fetchedAt = time.Now()
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		fetchedAt = time.Now()
+		return
+	}
+	var payload struct {
+		Values map[string]string `json:"values"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		lastErr = err.Error()
+		fetchedAt = time.Now()
+		return
+	}
+	cache, lastErr = payload.Values, ""
+	fetchedAt = time.Now()
+}
+
+// Key 是该服务会读取的配置项清单。
+// check-settings-keys.py 用它做「库里有行、没人读」和「读了、库里没行」的双向校验。
+var Key = struct {
+	MaxBatchSize    string
+	StaleTimeoutMin string
+}{
+	MaxBatchSize:    "cicd.deploy.max_batch_size",
+	StaleTimeoutMin: "cicd.task.stale_timeout_minutes",
+}
+
+func raw(key string) (string, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if time.Since(fetchedAt) > ttl {
+		refreshLocked()
+	}
+	v, ok := cache[key]
+	return v, ok && v != ""
+}
+
+// Int 取整数配置；拉不到、没配、类型不对都回落默认值。
+func Int(key string, def int) int {
+	v, ok := raw(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+// Status 给 /health 用：能看出到底用的是平台配置还是默认值。
+func Status() map[string]any {
+	mu.Lock()
+	defer mu.Unlock()
+	return map[string]any{
+		"cached_keys": len(cache),
+		"last_error":  lastErr,
+		"fetched_at":  fetchedAt.Unix(),
+	}
+}

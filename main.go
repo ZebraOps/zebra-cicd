@@ -13,6 +13,7 @@ import (
 	"github.com/ZebraOps/ZebraCICD/internal/core"
 	"github.com/ZebraOps/ZebraCICD/internal/handler"
 	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/ZebraCICD/internal/platformconfig"
 	"github.com/ZebraOps/ZebraCICD/internal/service"
 	"github.com/ZebraOps/ZebraCICD/internal/worker"
 	"github.com/ZebraOps/ZebraCICD/pkg/log"
@@ -182,13 +183,15 @@ func main() {
 	// 僵死任务回收：worker 重启后停在 BUILDING 的任务不会自己结束，
 	// 启动时先扫一遍，之后每 10 分钟扫一次。
 	go func() {
-		if n, err := deploySvc.ReclaimStaleTasks(40 * time.Minute); err == nil && n > 0 {
+		// 阈值走平台配置（平台设置 → 发布策略）；必须大于最长构建时间，否则会把正常慢任务误杀
+		staleTimeout := time.Duration(platformconfig.Int(platformconfig.Key.StaleTimeoutMin, 40)) * time.Minute
+		if n, err := deploySvc.ReclaimStaleTasks(staleTimeout); err == nil && n > 0 {
 			log.S().Infof("启动清理：%d 个僵死任务已置为失败", n)
 		}
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
-			if _, err := deploySvc.ReclaimStaleTasks(40 * time.Minute); err != nil {
+			if _, err := deploySvc.ReclaimStaleTasks(staleTimeout); err != nil {
 				log.S().Errorf("僵死任务回收失败: %v", err)
 			}
 			// 批量发布：上一条跑完时进程若挂过，没人放行下一条，这里补放
