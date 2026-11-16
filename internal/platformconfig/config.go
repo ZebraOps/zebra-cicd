@@ -90,11 +90,13 @@ func refreshLocked() {
 // Key 是该服务会读取的配置项清单。
 // check-settings-keys.py 用它做「库里有行、没人读」和「读了、库里没行」的双向校验。
 var Key = struct {
-	MaxBatchSize    string
-	StaleTimeoutMin string
+	MaxBatchSize      string
+	StaleTimeoutMin   string
+	AutoRollbackDeflt string
 }{
-	MaxBatchSize:    "cicd.deploy.max_batch_size",
-	StaleTimeoutMin: "cicd.task.stale_timeout_minutes",
+	MaxBatchSize:      "cicd.deploy.max_batch_size",
+	StaleTimeoutMin:   "cicd.task.stale_timeout_minutes",
+	AutoRollbackDeflt: "feature.deploy.auto_rollback_default",
 }
 
 func raw(key string) (string, bool) {
@@ -118,6 +120,21 @@ func Int(key string, def int) int {
 		return def
 	}
 	return n
+}
+
+// Bool 取布尔配置；只认 1/true/yes/on，其余按 false，读不到回落 def。
+func Bool(key string, def bool) bool {
+	v, ok := raw(key)
+	if !ok {
+		return def
+	}
+	switch v {
+	case "1", "true", "TRUE", "True", "yes", "on":
+		return true
+	case "0", "false", "FALSE", "False", "no", "off":
+		return false
+	}
+	return def
 }
 
 // Status 给 /health 用：能看出到底用的是平台配置还是默认值。

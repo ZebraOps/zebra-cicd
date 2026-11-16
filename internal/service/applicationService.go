@@ -6,6 +6,7 @@ import (
 
 	"github.com/ZebraOps/ZebraCICD/internal/handler"
 	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/ZebraCICD/internal/platformconfig"
 	"gorm.io/gorm"
 )
 
@@ -161,6 +162,12 @@ func (s *ApplicationService) CreateApplicationDeployment(req *model.ApplicationD
 	if req.BuildSource != "" {
 		req.BuildSource = NormalizeBuildSource(req.BuildSource)
 	}
+	// 新建部署配置时套用平台默认值（平台设置 → 功能开关 → feature.deploy.auto_rollback_default）。
+	// 只影响「新建」：自动回滚会真的触发回滚动作，不能让一次全局开关把历史配置全改掉。
+	if !req.AutoRollbackOnFailure && platformconfig.Bool(platformconfig.Key.AutoRollbackDeflt, false) {
+		req.AutoRollbackOnFailure = true
+	}
+
 	// 验证应用服务是否存在
 	var app model.Application
 	if err := s.db.First(&app, req.ApplicationID).Error; err != nil {
