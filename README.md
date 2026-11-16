@@ -135,6 +135,30 @@ SUCCESS / CANCELLED -> 终态
 
 默认关闭是有意的：不同团队对「部署成功」的定义不同，默认行为要保持简单可预期。
 
+### 平台配置（`platform_config`，30 秒热生效）
+
+发布侧的三个阈值不在配置文件里，统一在平台配置中心 `/settings` 改：
+
+| 配置项 | 默认 | 效果 | 需重启 |
+|---|---|---|---|
+| `cicd.deploy.max_batch_size` | 20 | 批量发布一次最多几个应用（超限 400 并提示拆批） | 否 |
+| `cicd.task.stale_timeout_minutes` | 40 | 多久没动静的任务判为僵死并回收 | **是** |
+| `feature.deploy.auto_rollback_default` | false | 新建部署配置时「失败自动回滚」的默认值 | 否 |
+
+读取实现：`internal/platformconfig/config.go`（30s TTL 缓存，任何异常回落默认值，不阻塞发布）。
+容器里读平台配置要走 `host.docker.internal:4125`，并且 `ZEBRA_INTERNAL_TOKEN` 必须在 `deploy/.env` 里
+——**没注入时不会报错，只会永远用默认值**，这是排查「改了配置没生效」时第一个该看的地方。
+
+两条边界：
+
+- `auto_rollback_default` **只作用于新建**的部署配置；用它改历史配置等于让一批老应用突然开始自动回滚，风险太大。
+- `AutoRollbackOnFailure` 在 API 里是 `bool`，分不出「没传」与「显式关」，所以「没传才套默认值」需要改成 `*bool`（会动前后端契约），暂未做。
+
+### 项目级权限
+
+应用与发布任务都受项目授权约束（`role_repos` / RBAC 用户级授权求交集）：能看见的项目才看得见应用，能看见应用才能发。
+回滚同样要过守卫 —— 早期 `rollback` handler 漏了这道检查，受限账号能给别人的任务建回滚（已修并补测试）。
+
 ## 🗄️ 代码仓库服务（配置管理 → 代码仓库）
 
 这里管的是**站点**，不是某个仓库：一个 GitLab/GitHub 站点配一次地址和令牌，
