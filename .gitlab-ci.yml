@@ -3,7 +3,7 @@ stages:
   - verify
 
 .go-base:
-  image: golang:1.22
+  image: golang:1.25.0   # 与 go.mod 的 go 1.25.0 对齐
   cache:
     key: go-$CI_COMMIT_REF_SLUG
     paths:
@@ -11,6 +11,7 @@ stages:
   variables:
     GOCACHE: "$CI_PROJECT_DIR/.gocache"
     GOFLAGS: "-mod=readonly"
+    GOPROXY: https://goproxy.cn,direct
 
 vet:
   extends: .go-base
