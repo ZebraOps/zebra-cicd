@@ -12,6 +12,8 @@ stages:
     GOCACHE: "$CI_PROJECT_DIR/.gocache"
     GOFLAGS: "-mod=readonly"
     GOPROXY: https://goproxy.cn,direct
+  # 取代码阶段偶发 DNS 超时（本机走代理访问 gitlab.com），重试两次即可自愈
+  retry: 2
 
 vet:
   extends: .go-base
