@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -360,15 +361,31 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					return
 				}
 				var body struct {
-					Data   map[string]string `json:"data"`
-					DryRun bool              `json:"dry_run"`
+					Data map[string]string `json:"data"`
+					// BinaryData：值是 base64（与 k8s 一致）。传 null/不传 = 不动二进制内容；
+					// 传 {} = 清空。证书、密钥这类内容只能用 binaryData，纯文本字段放不下。
+					BinaryData map[string]string `json:"binary_data"`
+					DryRun     bool              `json:"dry_run"`
 				}
 				if err := c.ShouldBindJSON(&body); err != nil {
 					types.Error(c, http.StatusBadRequest, "请求体不合法: "+err.Error())
 					return
 				}
+				var binary map[string][]byte
+				if body.BinaryData != nil {
+					binary = map[string][]byte{}
+					for k, b64 := range body.BinaryData {
+						raw, err := base64.StdEncoding.DecodeString(b64)
+						if err != nil {
+							types.Error(c, http.StatusBadRequest, "binary_data["+k+"] 不是合法 base64: "+err.Error())
+							return
+						}
+						binary[k] = raw
+					}
+				}
 				ns := c.Query("namespace")
-				ch, err := svc.UpdateConfigMap(uint(id), ns, c.Param("name"), body.Data, body.DryRun)
+				ch, err := svc.UpdateConfigMapFull(uint(id), ns, c.Param("name"), body.Data, binary,
+					body.DryRun, currentUserName(c))
 				result := "success"
 				if err != nil {
 					result = "failed"
@@ -405,7 +422,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					return
 				}
 				ns := c.Query("namespace")
-				ch, err := svc.UpdateSecret(uint(id), ns, c.Param("name"), body.Set, body.Remove, body.DryRun)
+				ch, err := svc.UpdateSecret(uint(id), ns, c.Param("name"), body.Set, body.Remove, body.DryRun, currentUserName(c))
 				result := "success"
 				if err != nil {
 					result = "failed"
@@ -586,6 +603,80 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				types.Success(c, list)
 			})
 
+			// 暂停 / 恢复定时任务
+			clusters.POST("/:id/cronjobs/:name/suspend", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				var req struct {
+					Suspend bool `json:"suspend"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					types.Error(c, http.StatusBadRequest, "参数错误: "+err.Error())
+					return
+				}
+				ns := c.Query("namespace")
+				if ns == "" {
+					ns = "default"
+				}
+				if err := svc.SetCronJobSuspend(uint(id), ns, c.Param("name"), req.Suspend); err != nil {
+					audit(c, service.ActionCronJobSuspend, "cronjob", c.Param("name"), err.Error(), "failed", uint(id), 0, ns)
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				action := "恢复调度"
+				if req.Suspend {
+					action = "暂停调度"
+				}
+				audit(c, service.ActionCronJobSuspend, "cronjob", c.Param("name"), action, "success", uint(id), 0, ns)
+				types.Success(c, gin.H{"suspend": req.Suspend, "message": action + "成功"})
+			})
+
+			// 手动触发一次
+			clusters.POST("/:id/cronjobs/:name/trigger", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				ns := c.Query("namespace")
+				if ns == "" {
+					ns = "default"
+				}
+				job, err := svc.TriggerCronJob(uint(id), ns, c.Param("name"))
+				if err != nil {
+					audit(c, service.ActionCronJobTrigger, "cronjob", c.Param("name"), err.Error(), "failed", uint(id), 0, ns)
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				audit(c, service.ActionCronJobTrigger, "cronjob", c.Param("name"), "手动触发，Job="+job, "success", uint(id), 0, ns)
+				types.Success(c, gin.H{"job": job, "message": "已创建 Job " + job})
+			})
+
+			// Job 日志
+			clusters.GET("/:id/jobs/:job/logs", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "300"))
+				text, err := svc.GetJobLogs(uint(id), c.Query("namespace"), c.Param("job"), tail)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, gin.H{"log": text})
+			})
+
 			// Job 运行记录（?cronjob=名字 只看某个定时任务；?limit=10 只取最近几条）
 			clusters.GET("/:id/jobs", func(c *gin.Context) {
 				id, err := strconv.Atoi(c.Param("id"))
@@ -600,6 +691,85 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 					return
 				}
 				types.Success(c, list)
+			})
+
+			// 历史版本与回滚（k8s 的 ConfigMap/Secret 本身没有历史，平台侧存快照）
+			clusters.GET("/:id/configmaps/:name/versions", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				rows, err := svc.ListObjectVersions(uint(id), "configmap", c.Query("namespace"),
+					c.Param("name"), 0)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, rows)
+			})
+
+			clusters.POST("/:id/configmaps/versions/:vid/restore", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				vid, err2 := strconv.Atoi(c.Param("vid"))
+				if err != nil || err2 != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				ch, err := svc.RestoreObjectVersion(uint(id), uint(vid), currentUserName(c))
+				result := "success"
+				if err != nil {
+					result = "failed"
+				}
+				audit(c, service.ActionConfigMapUpdate, "configmap", "version:"+c.Param("vid"),
+					"回滚到历史版本", result, uint(id), 0, c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, ch)
+			})
+
+			clusters.GET("/:id/secrets/:name/versions", func(c *gin.Context) {
+				id, err := strconv.Atoi(c.Param("id"))
+				if err != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				rows, err := svc.ListObjectVersions(uint(id), "secret", c.Query("namespace"),
+					c.Param("name"), 0)
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, rows)
+			})
+
+			clusters.POST("/:id/secrets/versions/:vid/restore", func(c *gin.Context) {
+				if !requireCap(c) {
+					return
+				}
+				id, err := strconv.Atoi(c.Param("id"))
+				vid, err2 := strconv.Atoi(c.Param("vid"))
+				if err != nil || err2 != nil {
+					types.Error(c, http.StatusBadRequest, "invalid id format")
+					return
+				}
+				ch, err := svc.RestoreObjectVersion(uint(id), uint(vid), currentUserName(c))
+				result := "success"
+				if err != nil {
+					result = "failed"
+				}
+				audit(c, service.ActionSecretUpdate, "secret", "version:"+c.Param("vid"),
+					"回滚到历史版本", result, uint(id), 0, c.Query("namespace"))
+				if err != nil {
+					types.Error(c, http.StatusInternalServerError, err.Error())
+					return
+				}
+				types.Success(c, ch)
 			})
 
 			// 配置字典
@@ -869,6 +1039,8 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 			})
 
 			// 删除指定 Pod（控制器会重建）
+			// 批量删除：必须在 /pods/:namespace/:name 之前注册，否则 "batch-delete" 会被当成 namespace
+			clusters.POST("/:id/pods/batch-delete", func(c *gin.Context) { BatchDeletePodsHandler(c, svc) })
 			clusters.DELETE("/:id/pods/:namespace/:name", func(c *gin.Context) {
 				if !requireCap(c) {
 					return
@@ -926,6 +1098,70 @@ func DeletePodHandler(c *gin.Context, svc *service.K8SService) {
 		return
 	}
 	types.Success(c, res)
+}
+
+// BatchDeletePodsHandler 批量删除 Pod（每个 Pod 独立判定，部分失败不影响其它）
+//
+// 为什么要有：滚动重启前清理一批 Terminating 的 Pod、或者按 label 选出来的
+// 一整组异常 Pod，逐个点删除既慢又容易漏。批量接口必须**逐条返回结果**——
+// 一次性 500 会让人不知道到底删了几个。
+func BatchDeletePodsHandler(c *gin.Context, svc *service.K8SService) {
+	if !requireCap(c) {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	var req struct {
+		Namespace string   `json:"namespace"`
+		Names     []string `json:"names" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		types.Error(c, http.StatusBadRequest, "参数错误: "+err.Error())
+		return
+	}
+	if len(req.Names) == 0 {
+		types.Error(c, http.StatusBadRequest, "names 不能为空")
+		return
+	}
+	if len(req.Names) > 50 {
+		// 上限 50：一次删几百个通常是误操作，不是运维操作
+		types.Error(c, http.StatusBadRequest, "一次最多删除 50 个 Pod")
+		return
+	}
+	ns := req.Namespace
+	if ns == "" {
+		ns = "default"
+	}
+
+	type oneResult struct {
+		Name     string `json:"name"`
+		OK       bool   `json:"ok"`
+		Owner    string `json:"owner,omitempty"`
+		Recreate bool   `json:"will_recreate"`
+		Error    string `json:"error,omitempty"`
+	}
+	results := make([]oneResult, 0, len(req.Names))
+	okCount := 0
+	for _, name := range req.Names {
+		res, err := svc.DeletePodChecked(uint(id), ns, name)
+		one := oneResult{Name: name}
+		if err != nil {
+			one.Error = err.Error()
+		} else {
+			one.OK = true
+			one.Owner = res.Owner
+			one.Recreate = res.WillRecreate
+			okCount++
+		}
+		results = append(results, one)
+	}
+	audit(c, service.ActionPodDelete, "pod", fmt.Sprintf("%d 个", len(req.Names)),
+		fmt.Sprintf("批量删除：成功 %d / 失败 %d", okCount, len(req.Names)-okCount), "success",
+		uint(id), 0, ns)
+	types.Success(c, gin.H{"results": results, "ok": okCount, "failed": len(req.Names) - okCount})
 }
 
 // RestartDeploymentHandler 滚动重启 Deployment（打 restartedAt 注解）

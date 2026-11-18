@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"gorm.io/gorm"
 	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/core"
@@ -17,12 +18,21 @@ import (
 
 type K8SService struct {
 	clusterRepo *handler.K8SClusterRepository
+	// db 用于记录 ConfigMap/Secret 的版本快照（可回滚）。
+	// 允许为空：单测/CLI 不带库时，版本记录会跳过，只影响回滚能力，不影响读写本身。
+	db *gorm.DB
 }
 
 func NewK8SService(clusterRepo *handler.K8SClusterRepository) *K8SService {
 	return &K8SService{
 		clusterRepo: clusterRepo,
 	}
+}
+
+// WithDB 注入数据库（用于对象版本快照）
+func (s *K8SService) WithDB(db *gorm.DB) *K8SService {
+	s.db = db
+	return s
 }
 
 // CreateCluster 创建K8s集群凭证

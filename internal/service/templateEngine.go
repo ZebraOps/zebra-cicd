@@ -27,21 +27,111 @@ var placeholderRe = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_]+)\s*\}\}`)
 // 条件段：{{#IF KEY}} ... {{/IF}}。值为空 / false / 0 / no / off 时整段不渲染。
 // 用途：HPA、Ingress 这类「要么整块有、要么整块没有」的资源，不该逼用户复制两份模板。
 // 支持 {{#ELSE}}：{{#IF KEY}}A{{#ELSE}}B{{/IF}}，KEY 为真渲染 A，否则渲染 B。
-var conditionalRe = regexp.MustCompile(`\{\{#IF\s+([A-Za-z0-9_]+)\s*\}\}([\s\S]*?)(?:\{\{#ELSE\}\}([\s\S]*?))?\{\{/IF\}\}`)
+//
+// **支持嵌套**（2026-11-18）：原来用一条非贪婪正则，`{{#IF A}}{{#IF B}}x{{/IF}}{{/IF}}`
+// 会先匹配到内层的 `{{/IF}}`，把外层块切断——渲染出来的 YAML 结构是错的，而且不报错。
+// 现在改成「按深度找配对」的扫描器，任意层嵌套都能正确解析。
+var (
+	ifOpenRe  = regexp.MustCompile(`\{\{#IF\s+([A-Za-z0-9_]+)\s*\}\}`)
+	ifCloseRe = regexp.MustCompile(`\{\{/IF\}\}`)
+	elseRe    = regexp.MustCompile(`\{\{#ELSE\}\}`)
+)
+
+// renderConditionals 逐块渲染条件段（支持嵌套、ELSE、多个并列块）
+func renderConditionals(content string, vars map[string]string) string {
+	// 层数上限：防止模板里写错配对导致死循环
+	for depth := 0; depth < 32; depth++ {
+		loc := ifOpenRe.FindStringIndex(content)
+		if loc == nil {
+			return content
+		}
+		key := strings.ToUpper(ifOpenRe.FindStringSubmatch(content[loc[0]:loc[1]])[1])
+
+		// 从 #IF 之后开始按深度找配对的 {{/IF}}
+		rest := content[loc[1]:]
+		depthLevel, i := 1, 0
+		closeAt := -1
+		for {
+			o := ifOpenRe.FindStringIndex(rest[i:])
+			c := ifCloseRe.FindStringIndex(rest[i:])
+			if c == nil {
+				// 没有闭合标签：整段原样保留，交给后面的占位符替换（不要让模板静默丢内容）
+				return content
+			}
+			if o != nil && o[0] < c[0] {
+				depthLevel++
+				i += o[1]
+				continue
+			}
+			depthLevel--
+			if depthLevel == 0 {
+				closeAt = i + c[0]
+				break
+			}
+			i += c[1]
+		}
+
+		inner := rest[:closeAt]
+		after := rest[closeAt+len("{{/IF}}"):]
+
+		// 只切分**本层**第一个 #ELSE（内层的 #ELSE 属于内层，不能拿来切外层）
+		thenPart, elsePart := inner, ""
+		if e := topLevelElse(inner); e >= 0 {
+			m := elseRe.FindStringIndex(inner[e:])
+			thenPart = inner[:e]
+			elsePart = inner[e+m[1]:]
+		}
+
+		chosen := elsePart
+		if truthy(vars[key]) {
+			chosen = thenPart
+		}
+		content = content[:loc[0]] + renderConditionals(chosen, vars) + after
+	}
+	return content
+}
+
+// topLevelElse 返回本层第一个 #ELSE 的起始下标（-1 表示没有）。
+// 内层的 #ELSE 会被跳过，否则外层会被内层的 ELSE 切开。
+func topLevelElse(inner string) int {
+	depthLevel := 0
+	i := 0
+	for {
+		o := ifOpenRe.FindStringIndex(inner[i:])
+		c := ifCloseRe.FindStringIndex(inner[i:])
+		e := elseRe.FindStringIndex(inner[i:])
+		// 取三者里最靠前的那个
+		best, kind := -1, ""
+		for _, cand := range []struct {
+			idx []int
+			k   string
+		}{{o, "open"}, {c, "close"}, {e, "else"}} {
+			if cand.idx != nil && (best < 0 || cand.idx[0] < best) {
+				best, kind = cand.idx[0], cand.k
+			}
+		}
+		if best < 0 {
+			return -1
+		}
+		switch kind {
+		case "open":
+			depthLevel++
+		case "close":
+			depthLevel--
+		case "else":
+			if depthLevel == 0 {
+				return i + best
+			}
+		}
+		i += best + 1
+	}
+}
 
 // RenderTemplate 渲染模板，返回结果与「没有值的占位符」列表（去重、按名排序）。
 // 未解析的占位符保持原样，便于在预览里一眼看到是哪个没配。
 func RenderTemplate(content string, vars map[string]string) (string, []string) {
 	// 先处理条件段：块内还可以有普通占位符，后面统一替换
-	content = conditionalRe.ReplaceAllStringFunc(content, func(m string) string {
-		sub := conditionalRe.FindStringSubmatch(m)
-		key := strings.ToUpper(sub[1])
-		thenPart, elsePart := sub[2], sub[3]
-		if truthy(vars[key]) {
-			return thenPart
-		}
-		return elsePart
-	})
+	content = renderConditionals(content, vars)
 
 	missing := map[string]struct{}{}
 	out := placeholderRe.ReplaceAllStringFunc(content, func(m string) string {
@@ -340,4 +430,15 @@ func (s *DeployService) pushRegistry(platform string) string {
 		}
 	}
 	return platform
+}
+
+// StripConditionMarkers 摘掉条件段标记但保留块内容（含 ELSE 两个分支）。
+//
+// 给「模板合法性校验」用：校验阶段要看结构是否成立，不该因为某个开关是关的
+// 就判整块缺失。关掉时的合法性由渲染预览负责。
+func StripConditionMarkers(content string) string {
+	content = ifOpenRe.ReplaceAllString(content, "")
+	content = elseRe.ReplaceAllString(content, "")
+	content = ifCloseRe.ReplaceAllString(content, "")
+	return content
 }

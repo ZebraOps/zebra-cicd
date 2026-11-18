@@ -218,7 +218,7 @@ func main() {
 
 	// K8s 集群相关的 Repository 和 Service
 	k8sClusterRepo := handler.NewK8SClusterRepository(db)
-	k8sSvc := service.NewK8SService(k8sClusterRepo)
+	k8sSvc := service.NewK8SService(k8sClusterRepo).WithDB(db)
 
 	// 服务器相关的 Repository 和 Service
 	serverRepo := handler.NewServerRepository(db)

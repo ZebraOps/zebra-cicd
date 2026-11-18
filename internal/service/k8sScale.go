@@ -83,7 +83,13 @@ type HPAUpdateRequest struct {
 	MinReplicas *int32 `json:"min_replicas"`
 	MaxReplicas *int32 `json:"max_replicas"`
 	CPUTarget   *int32 `json:"cpu_target"`
-	DryRun      bool   `json:"dry_run"`
+	// MemoryTarget 内存利用率阈值。CPU 与内存可以同时配（k8s 取两者中更激进的那个）。
+	MemoryTarget *int32 `json:"memory_target"`
+	// 伸缩行为：稳定窗口（秒）。0 表示不改。默认 k8s 的缩容窗口是 300s，
+	// 也就是「流量下来后要等 5 分钟才缩」，抖动大的服务常常需要调小或调大。
+	ScaleDownStabilizationSeconds *int32 `json:"scale_down_stabilization_seconds"`
+	ScaleUpStabilizationSeconds   *int32 `json:"scale_up_stabilization_seconds"`
+	DryRun                        bool   `json:"dry_run"`
 }
 
 type HPAUpdateResult struct {
@@ -95,14 +101,20 @@ type HPAUpdateResult struct {
 	PrevMin     int32  `json:"prev_min"`
 	PrevMax     int32  `json:"prev_max"`
 	PrevCPU     int32  `json:"prev_cpu"`
-	Applied     bool   `json:"applied"`
-	Message     string `json:"message"`
+	// 内存阈值与缩容稳定窗口（0 表示原本没配）
+	PrevMemory          int32  `json:"prev_memory"`
+	PrevScaleDownWindow int32  `json:"prev_scale_down_window"`
+	MemoryTarget        int32  `json:"memory_target"`
+	ScaleDownWindow     int32  `json:"scale_down_window"`
+	Applied             bool   `json:"applied"`
+	Message             string `json:"message"`
 }
 
-// UpdateHPA 改 HPA 的 min/max 和 CPU 阈值。
+// UpdateHPA 改 HPA 的 min/max、CPU 与内存利用率阈值、伸缩稳定窗口。
 //
-// 只动这三个值：指标类型（CPU/内存/自定义）不在这里换——换成非 CPU 指标要重建
-// metrics 结构，和「调个数」不是一回事，混在一起容易把别人配的 QPS 指标抹掉。
+// 刻意**不支持改指标类型**（例如把 CPU 指标换成 QPS）：那是重建 metrics 结构，
+// 和「调个数」不是一回事，混在一起容易把别人配的自定义指标抹掉。
+// 内存阈值走的是和 CPU 同一个 Resource 指标，可以安全共存（k8s 取更激进的那个）。
 func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUpdateRequest) (*HPAUpdateResult, error) {
 	cs, err := s.clientset(clusterID)
 	if err != nil {
@@ -119,6 +131,8 @@ func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUp
 		res.PrevMin = *h.Spec.MinReplicas
 	}
 	res.PrevCPU = hpaCPUTarget(h)
+	res.PrevMemory = hpaResourceTarget(h, corev1.ResourceMemory)
+	res.PrevScaleDownWindow = hpaStabilization(h, "down")
 
 	min := res.PrevMin
 	max := res.PrevMax
@@ -131,6 +145,10 @@ func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUp
 	}
 	if req.CPUTarget != nil {
 		cpu = *req.CPUTarget
+	}
+	mem := res.PrevMemory
+	if req.MemoryTarget != nil {
+		mem = *req.MemoryTarget
 	}
 	if min < 0 {
 		return nil, fmt.Errorf("最小副本不能小于 0（收到 %d）", min)
@@ -147,10 +165,25 @@ func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUp
 	if req.CPUTarget != nil && (cpu < 1 || cpu > 100) {
 		return nil, fmt.Errorf("CPU 阈值要在 1–100 之间（收到 %d）", cpu)
 	}
+	if req.MemoryTarget != nil && (mem < 1 || mem > 100) {
+		return nil, fmt.Errorf("内存阈值要在 1–100 之间（收到 %d）", mem)
+	}
+	if req.ScaleDownStabilizationSeconds != nil &&
+		(*req.ScaleDownStabilizationSeconds < 0 || *req.ScaleDownStabilizationSeconds > 3600) {
+		return nil, fmt.Errorf("缩容稳定窗口要在 0–3600 秒之间")
+	}
 
-	if res.PrevMin == min && res.PrevMax == max && res.PrevCPU == cpu {
+	// 「什么都没变」的判断必须覆盖**所有**可改字段。
+	// 漏掉新加的内存阈值时，表现是「只改内存 → 返回 200 + 无需调整，集群里却什么都没发生」，
+	// 而接口看起来完全成功——这类静默无效比报错难查得多。
+	memChanged := req.MemoryTarget != nil && *req.MemoryTarget != res.PrevMemory
+	windowChanged := req.ScaleDownStabilizationSeconds != nil &&
+		*req.ScaleDownStabilizationSeconds != res.PrevScaleDownWindow
+	upWindowChanged := req.ScaleUpStabilizationSeconds != nil
+	if res.PrevMin == min && res.PrevMax == max && res.PrevCPU == cpu && !memChanged &&
+		!windowChanged && !upWindowChanged {
 		res.MinReplicas, res.MaxReplicas, res.CPUTarget = min, max, cpu
-		res.Message = "三个值都没变，无需调整"
+		res.Message = "所有可调值都没变，无需调整"
 		return res, nil
 	}
 
@@ -158,6 +191,28 @@ func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUp
 	h.Spec.MaxReplicas = max
 	if req.CPUTarget != nil {
 		setHPACPUMetric(h, cpu)
+	}
+	if req.MemoryTarget != nil {
+		setHPAResourceMetric(h, corev1.ResourceMemory, mem)
+	}
+	if req.ScaleDownStabilizationSeconds != nil || req.ScaleUpStabilizationSeconds != nil {
+		if h.Spec.Behavior == nil {
+			h.Spec.Behavior = &autoscalingv2.HorizontalPodAutoscalerBehavior{}
+		}
+		if req.ScaleDownStabilizationSeconds != nil {
+			if h.Spec.Behavior.ScaleDown == nil {
+				h.Spec.Behavior.ScaleDown = &autoscalingv2.HPAScalingRules{}
+			}
+			sec := *req.ScaleDownStabilizationSeconds
+			h.Spec.Behavior.ScaleDown.StabilizationWindowSeconds = &sec
+		}
+		if req.ScaleUpStabilizationSeconds != nil {
+			if h.Spec.Behavior.ScaleUp == nil {
+				h.Spec.Behavior.ScaleUp = &autoscalingv2.HPAScalingRules{}
+			}
+			sec := *req.ScaleUpStabilizationSeconds
+			h.Spec.Behavior.ScaleUp.StabilizationWindowSeconds = &sec
+		}
 	}
 
 	opts := metav1.UpdateOptions{}
@@ -168,7 +223,10 @@ func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUp
 		return nil, fmt.Errorf("更新 HPA 失败: %w", err)
 	}
 
-	res.MinReplicas, res.MaxReplicas, res.CPUTarget = min, max, cpu
+	res.MinReplicas, res.MaxReplicas, res.CPUTarget, res.MemoryTarget = min, max, cpu, mem
+	if req.ScaleDownStabilizationSeconds != nil {
+		res.ScaleDownWindow = *req.ScaleDownStabilizationSeconds
+	}
 	res.Applied = !req.DryRun
 	if req.DryRun {
 		res.Message = fmt.Sprintf("校验通过：%d–%d 副本、CPU %d%%（集群侧 DryRun，未落盘）", min, max, cpu)
@@ -361,4 +419,53 @@ func hpaDiagnosis(h *autoscalingv2.HorizontalPodAutoscaler, cs kubernetes.Interf
 		out = append(out, "无异常：指标正常，未触发扩容阈值")
 	}
 	return out
+}
+
+// hpaResourceTarget 读某个资源指标的目标利用率（cpu / memory）
+func hpaResourceTarget(h *autoscalingv2.HorizontalPodAutoscaler, name corev1.ResourceName) int32 {
+	for i := range h.Spec.Metrics {
+		m := h.Spec.Metrics[i]
+		if m.Type == autoscalingv2.ResourceMetricSourceType && m.Resource != nil && m.Resource.Name == name {
+			if m.Resource.Target.Type == autoscalingv2.UtilizationMetricType && m.Resource.Target.AverageUtilization != nil {
+				return *m.Resource.Target.AverageUtilization
+			}
+		}
+	}
+	return 0
+}
+
+// setHPAResourceMetric 改某个资源指标阈值：已有就地改，没有则追加
+func setHPAResourceMetric(h *autoscalingv2.HorizontalPodAutoscaler, name corev1.ResourceName, target int32) {
+	util := autoscalingv2.UtilizationMetricType
+	for i := range h.Spec.Metrics {
+		m := &h.Spec.Metrics[i]
+		if m.Type == autoscalingv2.ResourceMetricSourceType && m.Resource != nil && m.Resource.Name == name {
+			t := target
+			m.Resource.Target = autoscalingv2.MetricTarget{Type: util, AverageUtilization: &t}
+			return
+		}
+	}
+	t := target
+	h.Spec.Metrics = append(h.Spec.Metrics, autoscalingv2.MetricSpec{
+		Type: autoscalingv2.ResourceMetricSourceType,
+		Resource: &autoscalingv2.ResourceMetricSource{
+			Name:   name,
+			Target: autoscalingv2.MetricTarget{Type: util, AverageUtilization: &t},
+		},
+	})
+}
+
+// hpaStabilization 读现有伸缩稳定窗口（"up" / "down"），没有则返回 0
+func hpaStabilization(h *autoscalingv2.HorizontalPodAutoscaler, dir string) int32 {
+	if h.Spec.Behavior == nil {
+		return 0
+	}
+	rules := h.Spec.Behavior.ScaleUp
+	if dir == "down" {
+		rules = h.Spec.Behavior.ScaleDown
+	}
+	if rules == nil || rules.StabilizationWindowSeconds == nil {
+		return 0
+	}
+	return *rules.StabilizationWindowSeconds
 }

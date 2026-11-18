@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
+	corev1 "k8s.io/api/core/v1"
 	"sort"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -156,4 +158,107 @@ func jobDuration(job *batchv1.Job, now time.Time) string {
 		return fmt.Sprintf("%ds", int(d.Seconds()))
 	}
 	return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+// ---------- 定时任务的运维动作：暂停/恢复、手动触发、看 Job 日志 ----------
+//
+// 为什么这三个必须进平台：CronJob 出问题时，值班人第一句话是「上次跑成功没有」
+// 和「现在能不能立刻跑一次」。没有这两个能力，只能登录跳板机敲 kubectl，
+// 而 kubectl 输出的东西不会进平台审计。
+
+// SetCronJobSuspend 暂停 / 恢复定时任务
+//
+// 暂停用的是 spec.suspend，不删对象：暂停期间已经创建的 Job 不受影响，
+// 恢复后按 cron 继续调度（不会补跑错过的时间点，这一点要在 UI 上说清楚）。
+func (s *K8SService) SetCronJobSuspend(clusterID uint, namespace, name string, suspend bool) error {
+	cs, err := s.clientset(clusterID)
+	if err != nil {
+		return err
+	}
+	cj, err := cs.BatchV1().CronJobs(namespace).Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("读取 CronJob 失败: %w", err)
+	}
+	cj.Spec.Suspend = &suspend
+	if _, err := cs.BatchV1().CronJobs(namespace).Update(context.Background(), cj, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("更新 CronJob 失败: %w", err)
+	}
+	return nil
+}
+
+// TriggerCronJob 立刻跑一次（等价 kubectl create job --from=cronjob/xxx）
+//
+// 生成的 Job 名字带时间戳：同名 Job 不允许重复创建，而「立刻跑一次」常常连点两下。
+func (s *K8SService) TriggerCronJob(clusterID uint, namespace, name string) (string, error) {
+	cs, err := s.clientset(clusterID)
+	if err != nil {
+		return "", err
+	}
+	cj, err := cs.BatchV1().CronJobs(namespace).Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("读取 CronJob 失败: %w", err)
+	}
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("%s-manual-%d", name, time.Now().Unix()),
+			Namespace: namespace,
+			Labels:    map[string]string{"zebraops/triggered-from": name, "zebraops/trigger": "manual"},
+		},
+		Spec: cj.Spec.JobTemplate.Spec,
+	}
+	created, err := cs.BatchV1().Jobs(namespace).Create(context.Background(), job, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("创建 Job 失败: %w", err)
+	}
+	return created.Name, nil
+}
+
+// GetJobLogs 取某个 Job 的日志（取最新一个 Pod 的容器日志，按行截断）
+//
+// 只取一个 Pod：本平台的运维场景是「看看这次跑挂在哪」，多 Pod 并行时
+// 逐个拼起来反而看不清；需要全量请用 kubectl logs -l。末尾要标明截断了多少行，
+// 否则读者会以为日志就那么长。
+func (s *K8SService) GetJobLogs(clusterID uint, namespace, jobName string, tailLines int) (string, error) {
+	cs, err := s.clientset(clusterID)
+	if err != nil {
+		return "", err
+	}
+	if tailLines <= 0 || tailLines > 2000 {
+		tailLines = 300
+	}
+	pods, err := cs.CoreV1().Pods(namespace).List(context.Background(), metav1.ListOptions{
+		LabelSelector: "job-name=" + jobName,
+	})
+	if err != nil {
+		return "", fmt.Errorf("查询 Job 的 Pod 失败: %w", err)
+	}
+	if len(pods.Items) == 0 {
+		return "", fmt.Errorf("Job %s 还没有 Pod（可能刚创建，或已被清理）", jobName)
+	}
+	// 取最新创建的那个（重试会产生多个 Pod）
+	latest := pods.Items[0]
+	for i := range pods.Items {
+		if pods.Items[i].CreationTimestamp.After(latest.CreationTimestamp.Time) {
+			latest = pods.Items[i]
+		}
+	}
+	container := ""
+	if len(latest.Spec.Containers) > 0 {
+		container = latest.Spec.Containers[0].Name
+	}
+	limit := int64(tailLines)
+	req := cs.CoreV1().Pods(namespace).GetLogs(latest.Name, &corev1.PodLogOptions{
+		Container: container, TailLines: &limit,
+	})
+	raw, err := req.Do(context.Background()).Raw()
+	if err != nil {
+		return "", fmt.Errorf("读取日志失败（Pod %s，容器 %s）: %w", latest.Name, container, err)
+	}
+	text := string(raw)
+	lines := len(strings.Split(strings.TrimRight(text, "\n"), "\n"))
+	header := fmt.Sprintf("# Job %s / Pod %s / 容器 %s（最多 %d 行）\n", jobName, latest.Name, container, tailLines)
+	if len(pods.Items) > 1 {
+		header += fmt.Sprintf("# 注意：该 Job 有 %d 个 Pod，这里只显示最新一个\n", len(pods.Items))
+	}
+	return header + text + fmt.Sprintf("\n# （共 %d 行）", lines), nil
 }

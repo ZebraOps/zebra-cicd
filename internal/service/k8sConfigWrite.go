@@ -36,6 +36,13 @@ func diffKeys(old map[string][]byte, new map[string]string) (added, updated []st
 // UpdateConfigMap 覆盖式更新 ConfigMap 的 data。
 // data 里没有的键会被**删除**——这是覆盖语义，前端提交的是完整内容。
 func (s *K8SService) UpdateConfigMap(clusterID uint, namespace, name string, data map[string]string, dryRun bool) (*ConfigChange, error) {
+	return s.UpdateConfigMapFull(clusterID, namespace, name, data, nil, dryRun, "")
+}
+
+// UpdateConfigMapFull 同 UpdateConfigMap，另外支持 binaryData 与「谁改的」。
+// binary 为 nil 表示不动二进制内容；为空 map 表示清空（前端传 {} 才清空）。
+func (s *K8SService) UpdateConfigMapFull(clusterID uint, namespace, name string,
+	data map[string]string, binary map[string][]byte, dryRun bool, operator string) (*ConfigChange, error) {
 	cs, err := s.clientset(clusterID)
 	if err != nil {
 		return nil, err
@@ -63,7 +70,15 @@ func (s *K8SService) UpdateConfigMap(clusterID uint, namespace, name string, dat
 		return ch, nil
 	}
 
+	// 改之前先拍快照：k8s 没有历史版本，改错了只能靠这份
+	if !dryRun {
+		s.Snapshot(clusterID, "configmap", namespace, name, operator, "update", cm.Data, cm.BinaryData)
+	}
+
 	cm.Data = data
+	if binary != nil {
+		cm.BinaryData = binary
+	}
 	opts := metav1.UpdateOptions{}
 	if dryRun {
 		opts.DryRun = []string{metav1.DryRunAll}
@@ -82,7 +97,11 @@ func (s *K8SService) UpdateConfigMap(clusterID uint, namespace, name string, dat
 
 // UpdateSecret 按键更新 Secret：set 里的键写入（值按 base64 编码后存），remove 里的键删除。
 // 值只进不出——返回值里没有任何内容，只有键名。
-func (s *K8SService) UpdateSecret(clusterID uint, namespace, name string, set map[string]string, remove []string, dryRun bool) (*ConfigChange, error) {
+func (s *K8SService) UpdateSecret(clusterID uint, namespace, name string, set map[string]string, remove []string, dryRun bool, operator ...string) (*ConfigChange, error) {
+	op := ""
+	if len(operator) > 0 {
+		op = operator[0]
+	}
 	cs, err := s.clientset(clusterID)
 	if err != nil {
 		return nil, err
@@ -109,6 +128,9 @@ func (s *K8SService) UpdateSecret(clusterID uint, namespace, name string, set ma
 		return ch, nil
 	}
 
+	if !dryRun {
+		s.Snapshot(clusterID, "secret", namespace, name, op, "update", nil, sec.Data)
+	}
 	if sec.Data == nil {
 		sec.Data = map[string][]byte{}
 	}

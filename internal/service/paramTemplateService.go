@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"gorm.io/gorm"
@@ -152,6 +153,8 @@ func (s *ParamTemplateService) Update(id uint, req ParamTemplateRequest) (*Param
 	if err := validateParamItems(req.Items); err != nil {
 		return nil, err
 	}
+	// 先存旧内容：参数模板一改，所有引用它的项目下次发布就跟着变
+	s.snapshotHistory(row, req.Operator, "修改前")
 	items, _ := json.Marshal(req.Items)
 	if req.Name != "" {
 		row.Name = req.Name
@@ -285,4 +288,64 @@ func (s *DeployService) buildParams(repoID, appID uint) map[string]string {
 		}
 	}
 	return out
+}
+
+// ParamTemplateHistory 参数模板的历史快照。
+//
+// 为什么要历史：参数模板是「一次改错，所有引用它的项目一起变」的对象——
+// 比如把 REPLICAS 从 2 改成 20，下一次发布就是 20 副本。回滚必须能回到上一版，
+// 否则只能靠记忆或者从备份里刨。
+type ParamTemplateHistory struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	TemplateID uint      `gorm:"index" json:"template_id"`
+	Version    int       `json:"version"`
+	Name       string    `gorm:"size:128" json:"name"`
+	ItemsJSON  string    `gorm:"type:text" json:"-"`
+	ItemCount  int       `json:"item_count"`
+	Operator   string    `gorm:"size:64" json:"operator"`
+	Note       string    `gorm:"size:255" json:"note"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+func (ParamTemplateHistory) TableName() string { return "param_template_histories" }
+
+// snapshotHistory 保存一份快照（在**修改前**调用，存的是旧内容）
+func (s *ParamTemplateService) snapshotHistory(row model.ParamTemplate, operator, note string) {
+	if s.db == nil {
+		return
+	}
+	var count int64
+	s.db.Model(&ParamTemplateHistory{}).Where("template_id = ?", row.ID).Count(&count)
+	var items []model.ParamItem
+	_ = json.Unmarshal([]byte(row.ItemsJSON), &items)
+	_ = s.db.Create(&ParamTemplateHistory{
+		TemplateID: row.ID, Version: int(count) + 1, Name: row.Name,
+		ItemsJSON: row.ItemsJSON, ItemCount: len(items), Operator: operator, Note: note,
+	}).Error
+}
+
+// ListHistory 列出版本（不含内容）
+func (s *ParamTemplateService) ListHistory(templateID uint) ([]ParamTemplateHistory, error) {
+	var rows []ParamTemplateHistory
+	err := s.db.Where("template_id = ?", templateID).Order("id DESC").Limit(50).Find(&rows).Error
+	return rows, err
+}
+
+// RestoreHistory 回滚到某个历史版本（回滚前先把当前内容也存一份）
+func (s *ParamTemplateService) RestoreHistory(templateID, historyID uint, operator string) (*ParamTemplateResp, error) {
+	var h ParamTemplateHistory
+	if err := s.db.Where("template_id = ?", templateID).First(&h, historyID).Error; err != nil {
+		return nil, fmt.Errorf("历史版本不存在")
+	}
+	var row model.ParamTemplate
+	if err := s.db.First(&row, templateID).Error; err != nil {
+		return nil, fmt.Errorf("参数模板不存在")
+	}
+	s.snapshotHistory(row, operator, "回滚前保存")
+	row.ItemsJSON = h.ItemsJSON
+	row.Updater = operator
+	if err := s.db.Save(&row).Error; err != nil {
+		return nil, err
+	}
+	return s.Get(row.ID)
 }

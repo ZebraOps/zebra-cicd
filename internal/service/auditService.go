@@ -39,6 +39,8 @@ const (
 	ActionPodDownload       = "pod.download"     // 从容器下载文件
 	ActionPodExec           = "pod.exec"         // 容器内一次性执行
 	ActionPodDelete         = "pod.delete"       // 删除 Pod
+	ActionCronJobSuspend    = "cronjob.suspend"  // 暂停/恢复定时任务
+	ActionCronJobTrigger    = "cronjob.trigger"  // 手动触发定时任务
 	ActionWorkloadRestart   = "workload.restart" // 重启工作负载
 	ActionNodeTerminal      = "node.terminal"    // 打开节点 SSH 终端
 	ActionNodeUpload        = "node.upload"

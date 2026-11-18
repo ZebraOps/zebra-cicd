@@ -55,6 +55,36 @@ func RegisterParamTemplateRoutes(r *gin.Engine, svc *service.ParamTemplateServic
 			types.Success(c, row)
 		})
 
+		// 历史版本（每次修改前自动快照；参数模板一改，所有引用它的项目下次发布就变）
+		g.GET("/:id/history", func(c *gin.Context) {
+			id, err := strconv.Atoi(c.Param("id"))
+			if err != nil {
+				types.Error(c, http.StatusBadRequest, "invalid id")
+				return
+			}
+			rows, err := svc.ListHistory(uint(id))
+			if err != nil {
+				types.Error(c, http.StatusInternalServerError, err.Error())
+				return
+			}
+			types.Success(c, rows)
+		})
+
+		g.POST("/:id/history/:historyId/restore", func(c *gin.Context) {
+			id, err := strconv.Atoi(c.Param("id"))
+			hid, err2 := strconv.Atoi(c.Param("historyId"))
+			if err != nil || err2 != nil {
+				types.Error(c, http.StatusBadRequest, "invalid id")
+				return
+			}
+			row, err := svc.RestoreHistory(uint(id), uint(hid), c.GetHeader("X-User-Name"))
+			if err != nil {
+				types.Error(c, http.StatusBadRequest, err.Error())
+				return
+			}
+			types.Success(c, row)
+		})
+
 		g.PUT("/:id", func(c *gin.Context) {
 			id, err := strconv.Atoi(c.Param("id"))
 			if err != nil {

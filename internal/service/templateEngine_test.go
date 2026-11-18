@@ -66,3 +66,63 @@ func TestRenderTemplateConditionalElse(t *testing.T) {
 		t.Fatalf("缺省应走 else 分支，实际 %q", out)
 	}
 }
+
+// 嵌套条件段：外层关闭时内层整块跟着消失，不能只切掉外层标记
+func TestRenderTemplateNestedConditionals(t *testing.T) {
+	content := "a: 1\n{{#IF OUTER}}\nouter: yes\n{{#IF INNER}}\ninner: yes\n{{/IF}}\n{{/IF}}\nb: 2\n"
+
+	out, _ := RenderTemplate(content, map[string]string{"OUTER": "true", "INNER": "true"})
+	if !strings.Contains(out, "outer: yes") || !strings.Contains(out, "inner: yes") {
+		t.Fatalf("两个开关都开时应保留内外两层：%q", out)
+	}
+
+	out, _ = RenderTemplate(content, map[string]string{"OUTER": "false", "INNER": "true"})
+	if strings.Contains(out, "outer: yes") || strings.Contains(out, "inner: yes") {
+		t.Fatalf("外层关闭时内层也必须消失：%q", out)
+	}
+
+	out, _ = RenderTemplate(content, map[string]string{"OUTER": "true", "INNER": "false"})
+	if !strings.Contains(out, "outer: yes") || strings.Contains(out, "inner: yes") {
+		t.Fatalf("只关内层时应保留外层：%q", out)
+	}
+}
+
+// 内层 ELSE 不能把外层切开
+func TestRenderTemplateElseInsideNested(t *testing.T) {
+	content := "{{#IF A}}A1{{#IF B}}B1{{#ELSE}}B2{{/IF}}A2{{#ELSE}}NOA{{/IF}}"
+
+	out, _ := RenderTemplate(content, map[string]string{"A": "1", "B": "0"})
+	if out != "A1B2A2" {
+		t.Fatalf("内层走 ELSE、外层走 then，期望 A1B2A2，得到 %q", out)
+	}
+
+	out, _ = RenderTemplate(content, map[string]string{"A": "0", "B": "1"})
+	if out != "NOA" {
+		t.Fatalf("外层关闭时应只剩 NOA，得到 %q", out)
+	}
+}
+
+// 条件段里带普通占位符：仍然要被替换
+func TestRenderTemplatePlaceholderInsideConditional(t *testing.T) {
+	out, missing := RenderTemplate("{{#IF HPA}}min: {{HPA_MIN}}{{/IF}}", map[string]string{"HPA": "1", "HPA_MIN": "2"})
+	if out != "min: 2" || len(missing) != 0 {
+		t.Fatalf("条件段内占位符未替换：%q missing=%v", out, missing)
+	}
+}
+
+// 缺少闭合标签时不能吞掉内容，也不能死循环
+func TestRenderTemplateUnclosedConditionalKeepsContent(t *testing.T) {
+	out, _ := RenderTemplate("a: {{#IF X}}\nb: 1\n", map[string]string{"X": "true"})
+	if !strings.Contains(out, "b: 1") {
+		t.Fatalf("未闭合的条件段不能丢内容：%q", out)
+	}
+}
+
+// 并列多个条件段都要处理
+func TestRenderTemplateMultipleConditionals(t *testing.T) {
+	out, _ := RenderTemplate("{{#IF A}}a{{/IF}}-{{#IF B}}b{{/IF}}",
+		map[string]string{"A": "1", "B": "0"})
+	if out != "a-" {
+		t.Fatalf("并列条件段处理错误：%q", out)
+	}
+}

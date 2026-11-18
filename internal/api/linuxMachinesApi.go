@@ -392,6 +392,10 @@ func BatchCommandHandler(c *gin.Context, svc *service.ServerService) {
 		ServerIDs []uint `json:"server_ids" binding:"required"`
 		Command   string `json:"command" binding:"required"`
 		TimeoutS  int    `json:"timeout_s"`
+		// DryRun=true：只返回目标清单与一次性确认码，不连机器、不执行
+		DryRun bool `json:"dry_run"`
+		// ConfirmToken：第 1 步拿到的确认码，5 分钟内有效且绑定「同一批机器 + 同一条命令」
+		ConfirmToken string `json:"confirm_token"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		types.Error(c, http.StatusBadRequest, "参数错误: "+err.Error())
@@ -404,6 +408,21 @@ func BatchCommandHandler(c *gin.Context, svc *service.ServerService) {
 			ids += ","
 		}
 		ids += strconv.Itoa(int(sid))
+	}
+
+	if req.DryRun {
+		preview, token := svc.BatchPreview(req.ServerIDs, req.Command, timeout)
+		audit(c, service.ActionBatchCommand, "node", ids,
+			"批量命令预览（"+strconv.Itoa(len(req.ServerIDs))+" 台）: "+req.Command, "success", 0, 0, "")
+		types.Success(c, gin.H{"preview": preview, "confirm_token": token, "expires_in": 300,
+			"note": "确认后带 confirm_token 再提交一次才会真正执行"})
+		return
+	}
+
+	// 没有确认码就不执行：批量命令打错机器组是一次性的、不可回滚的伤害
+	if err := service.ConsumeBatchConfirm(req.ConfirmToken, req.ServerIDs, req.Command); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
 	}
 	audit(c, service.ActionBatchCommand, "node", ids,
 		"批量执行（"+strconv.Itoa(len(req.ServerIDs))+" 台）: "+req.Command, "success", 0, 0, "")
