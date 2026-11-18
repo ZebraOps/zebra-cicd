@@ -42,7 +42,33 @@ type HarborClient struct {
 	client  *http.Client
 }
 
+// basicAuthTransport 给所有出站请求统一加 BasicAuth。
+//
+// 为什么用 RoundTripper 而不是在每个请求上 SetBasicAuth：
+// harbor.go 里有 5+ 处手写 http.NewRequest，漏一处就是「某个接口 401、别的正常」，
+// 排查起来极费劲。包在 client 上只改一个地方。
+type basicAuthTransport struct {
+	user, pass string
+	base       http.RoundTripper
+}
+
+func (t basicAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.user == "" {
+		return t.base.RoundTrip(req)
+	}
+	// Clone：http.Request 不允许被修改（RoundTripper 契约），必须复制一份
+	r := req.Clone(req.Context())
+	r.SetBasicAuth(t.user, t.pass)
+	return t.base.RoundTrip(r)
+}
+
+// NewHarborClient 无认证（本地 registry:2 匿名可读）
 func NewHarborClient(baseURL string) *HarborClient {
+	return NewHarborClientWithAuth(baseURL, "", "")
+}
+
+// NewHarborClientWithAuth 带认证（真实 Harbor）
+func NewHarborClientWithAuth(baseURL, user, pass string) *HarborClient {
 	// 配置里常写成 zebra-registry:5000（没有 scheme），直接拼进 URL 会被
 	// net/http 当成 scheme=http 之外的东西，报错长这样：
 	//   Get "zebra-registry:5000/api/v2.0/...": unsupported protocol scheme "zebra-registry"
@@ -50,10 +76,15 @@ func NewHarborClient(baseURL string) *HarborClient {
 	if baseURL != "" && !strings.Contains(baseURL, "://") {
 		baseURL = "http://" + baseURL
 	}
+	transport := http.DefaultTransport
+	if user != "" {
+		transport = basicAuthTransport{user: user, pass: pass, base: http.DefaultTransport}
+	}
 	return &HarborClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		client: &http.Client{
-			Timeout: 15 * time.Second,
+			Timeout:   15 * time.Second,
+			Transport: transport,
 		},
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/ZebraOps/ZebraCICD/config"
 	"github.com/ZebraOps/ZebraCICD/internal/api"
 	"github.com/ZebraOps/ZebraCICD/internal/core"
+	"github.com/ZebraOps/ZebraCICD/internal/fieldcrypt"
 	"github.com/ZebraOps/ZebraCICD/internal/handler"
 	"github.com/ZebraOps/ZebraCICD/internal/model"
 	"github.com/ZebraOps/ZebraCICD/internal/platformconfig"
@@ -50,6 +51,15 @@ func main() {
 	logger.Info("========================================")
 	logger.Info("ZebraCICD 正在启动...")
 	logger.Info("========================================")
+
+	// 凭据字段加密：K8s token / Git token / SSH 私钥 / 镜像仓库口令
+	if err := fieldcrypt.Init(); err != nil {
+		// 不退出：本地环境常常没配 key，直接崩会让人没法启动排查。
+		// 但必须显式告警——明文存储是安全属性降级，不能静默。
+		logger.Warn("凭据字段未加密，将以明文存储", zap.Error(err))
+	} else {
+		logger.Info("凭据字段加密已启用（AES-256-GCM）")
+	}
 
 	// --- 初始化 Nacos 客户端（可选） ---
 	var nacos *nacosClient.Client

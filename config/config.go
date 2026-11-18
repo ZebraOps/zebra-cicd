@@ -9,14 +9,18 @@ import (
 )
 
 type Config struct {
-	DatabaseURL  string
-	Port         string
-	GitLabToken  string
-	GitLabURL    string
-	HarborURL    string
-	WorkerPeriod time.Duration
-	SecretsPath  string
-	Logging      types.LoggingConfig
+	DatabaseURL string
+	Port        string
+	GitLabToken string
+	GitLabURL   string
+	HarborURL   string
+	// HarborUser/HarborPassword：真实 Harbor 需要认证才能查 tag；
+	// 本地 registry:2 是匿名的，留空即不发认证头。
+	HarborUser     string
+	HarborPassword string
+	WorkerPeriod   time.Duration
+	SecretsPath    string
+	Logging        types.LoggingConfig
 
 	RBACURL     string
 	JenkinsURL  string
@@ -99,16 +103,18 @@ func Load() *Config {
 	viper.SetDefault("nacos.group", "DEFAULT_GROUP")
 
 	cfg := &Config{
-		DatabaseURL:  viper.GetString("app.DatabaseURL"),
-		Port:         viper.GetString("app.Port"),
-		GitLabToken:  viper.GetString("app.GitLabToken"),
-		GitLabURL:    viper.GetString("app.GitLabURL"),
-		HarborURL:    viper.GetString("app.HarborURL"),
-		JenkinsURL:   viper.GetString("app.JenkinsURL"),
-		JenkinsUser:  viper.GetString("app.JenkinsUser"),
-		JenkinsPass:  viper.GetString("app.JenkinsPass"),
-		WorkerPeriod: workerPeriod,
-		SecretsPath:  viper.GetString("app.SecretsPath"),
+		DatabaseURL:    viper.GetString("app.DatabaseURL"),
+		Port:           viper.GetString("app.Port"),
+		GitLabToken:    viper.GetString("app.GitLabToken"),
+		GitLabURL:      viper.GetString("app.GitLabURL"),
+		HarborURL:      viper.GetString("app.HarborURL"),
+		HarborUser:     viper.GetString("app.HarborUser"),
+		HarborPassword: viper.GetString("app.HarborPassword"),
+		JenkinsURL:     viper.GetString("app.JenkinsURL"),
+		JenkinsUser:    viper.GetString("app.JenkinsUser"),
+		JenkinsPass:    viper.GetString("app.JenkinsPass"),
+		WorkerPeriod:   workerPeriod,
+		SecretsPath:    viper.GetString("app.SecretsPath"),
 
 		// Nacos 配置
 		NacosServerAddr: viper.GetString("nacos.server_addr"),

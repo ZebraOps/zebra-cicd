@@ -20,8 +20,15 @@ func NewDeploymentTemplateService(templateRepo *handler.DeploymentTemplateReposi
 	}
 }
 
-// CreateDeploymentTemplate 创建部署模板并保存历史记录
+// CreateDeploymentTemplate 创建部署模板并保存历史记录。
+//
+// 校验放在 service 而不是 handler：C14 之前只校验 handler 层，任何直接调用
+// service 的路径（脚本、内部任务、未来的批量导入）都能写进脏模板，
+// 而脏模板要等到部署阶段才炸，报错还离现场很远。
 func (s *DeploymentTemplateService) CreateDeploymentTemplate(template *model.DeploymentTemplate) error {
+	if err := ValidateDeploymentTemplateContent(template.Content); err != nil {
+		return err
+	}
 	if err := s.templateRepo.Create(template); err != nil {
 		return err
 	}

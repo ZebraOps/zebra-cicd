@@ -1,12 +1,16 @@
 basePath: /
-host: localhost:4123
 definitions:
   model.Application:
     properties:
+      build_param_template_id:
+        description: 应用级参数模板：覆盖项目默认（参数模板见 param_templates）
+        type: integer
       c_name:
         type: string
       created_at:
         type: string
+      deployment_param_template_id:
+        type: integer
       deployments:
         items:
           $ref: '#/definitions/model.ApplicationDeployment'
@@ -15,17 +19,32 @@ definitions:
         type: string
       e_name:
         type: string
+      harbor_project:
+        type: string
+      health_check_body_contains:
+        type: string
+      health_check_expected_status:
+        description: |-
+          健康检查的判定条件。默认只认 2xx，但真实服务常把「503 = 还没就绪」「200 但 body 里必需有 ok」
+          当成约定，这些用 2xx 表达不了。留空即保持旧行为。
+        type: string
+      health_check_headers:
+        type: string
       health_check_type:
         type: string
       health_check_url:
         type: string
       id:
         type: integer
+      image_name:
+        description: |-
+          发布时用到的镜像信息。之前它们在「创建发布任务」表单里靠人手填，
+          每个应用其实固定不变——放到应用上，发布时自动带出，才不会填错。
+        type: string
       listen_port:
         type: integer
       repo:
-        allOf:
-        - $ref: '#/definitions/model.Repo'
+        $ref: '#/definitions/model.Repo'
         description: 修正外键关系定义
       repo_id:
         type: integer
@@ -35,12 +54,14 @@ definitions:
   model.ApplicationDeployment:
     properties:
       application:
-        allOf:
-        - $ref: '#/definitions/model.Application'
+        $ref: '#/definitions/model.Application'
         description: 关联关系
       application_id:
         type: integer
+      auto_rollback_on_failure:
+        type: boolean
       build_source:
+        description: 发布源三选一：tag（手选标签）/ branch（手选分支）/ release（按前缀自动取最新 tag）
         type: string
       build_template:
         $ref: '#/definitions/model.BuildTemplate'
@@ -58,10 +79,32 @@ definitions:
         $ref: '#/definitions/model.Environment'
       environment_id:
         type: integer
+      health_check_all_pods:
+        description: |-
+          两个可选的发布策略，默认关闭：默认行为简单可预期，需要的人自己打开。
+          HealthCheckAllPods：健康检查巡所有 Ready Pod（默认只探一个，快）
+          AutoRollbackOnFailure：部署阶段失败时自动回滚到上一个成功版本
+        type: boolean
       id:
         type: integer
+      k8s_cluster_id:
+        description: |-
+          部署目标：同一应用在不同环境发到不同集群/命名空间，是运维常态，
+          所以这两个必须跟着「应用 × 环境」走，不能每次发布临时手选。
+        type: integer
+      k8s_namespace:
+        type: string
+      params_override:
+        description: |-
+          ParamsOverride 环境级参数覆盖（JSON 对象）：生产提资源、改副本数时只写要改的键，
+          不用为每个环境复制一套参数模板。
+        type: string
       platform_credential_id:
         type: integer
+      release_prefix:
+        description: ReleasePrefix 只在 build_source=release 时有意义：如 "v1." → 取 v1. 开头里最新的那个
+          tag
+        type: string
       updated_at:
         type: string
     type: object
@@ -69,7 +112,10 @@ definitions:
     properties:
       application_id:
         type: integer
+      auto_rollback_on_failure:
+        type: boolean
       build_source:
+        description: 发布源三选一：tag（手选标签）/ branch（手选分支）/ release（按前缀自动取最新 tag）
         type: string
       build_template_id:
         type: integer
@@ -79,14 +125,39 @@ definitions:
         type: string
       environment_id:
         type: integer
+      health_check_all_pods:
+        description: |-
+          两个可选的发布策略，默认关闭：默认行为简单可预期，需要的人自己打开。
+          HealthCheckAllPods：健康检查巡所有 Ready Pod（默认只探一个，快）
+          AutoRollbackOnFailure：部署阶段失败时自动回滚到上一个成功版本
+        type: boolean
+      k8s_cluster_id:
+        description: |-
+          部署目标：同一应用在不同环境发到不同集群/命名空间，是运维常态，
+          所以这两个必须跟着「应用 × 环境」走，不能每次发布临时手选。
+        type: integer
+      k8s_namespace:
+        type: string
+      params_override:
+        description: |-
+          ParamsOverride 环境级参数覆盖（JSON 对象）：生产提资源、改副本数时只写要改的键，
+          不用为每个环境复制一套参数模板。
+        type: string
       platform_credential_id:
         type: integer
+      release_prefix:
+        description: ReleasePrefix 只在 build_source=release 时有意义：如 "v1." → 取 v1. 开头里最新的那个
+          tag
+        type: string
     type: object
   model.ApplicationDeploymentResponse:
     properties:
       application_id:
         type: integer
+      auto_rollback_on_failure:
+        type: boolean
       build_source:
+        description: 发布源三选一：tag（手选标签）/ branch（手选分支）/ release（按前缀自动取最新 tag）
         type: string
       build_template_id:
         type: integer
@@ -98,24 +169,67 @@ definitions:
         type: string
       environment_id:
         type: integer
+      health_check_all_pods:
+        description: |-
+          两个可选的发布策略，默认关闭：默认行为简单可预期，需要的人自己打开。
+          HealthCheckAllPods：健康检查巡所有 Ready Pod（默认只探一个，快）
+          AutoRollbackOnFailure：部署阶段失败时自动回滚到上一个成功版本
+        type: boolean
       id:
         type: integer
+      k8s_cluster_id:
+        description: |-
+          部署目标：同一应用在不同环境发到不同集群/命名空间，是运维常态，
+          所以这两个必须跟着「应用 × 环境」走，不能每次发布临时手选。
+        type: integer
+      k8s_namespace:
+        type: string
+      params_override:
+        description: |-
+          ParamsOverride 环境级参数覆盖（JSON 对象）：生产提资源、改副本数时只写要改的键，
+          不用为每个环境复制一套参数模板。
+        type: string
       platform_credential_id:
         type: integer
+      release_prefix:
+        description: ReleasePrefix 只在 build_source=release 时有意义：如 "v1." → 取 v1. 开头里最新的那个
+          tag
+        type: string
       updated_at:
         type: string
     type: object
   model.ApplicationRequest:
     properties:
+      build_param_template_id:
+        description: 应用级参数模板：覆盖项目默认（参数模板见 param_templates）
+        type: integer
       c_name:
         type: string
+      deployment_param_template_id:
+        type: integer
       description:
         type: string
       e_name:
         type: string
+      harbor_project:
+        type: string
+      health_check_body_contains:
+        type: string
+      health_check_expected_status:
+        description: |-
+          健康检查的判定条件。默认只认 2xx，但真实服务常把「503 = 还没就绪」「200 但 body 里必需有 ok」
+          当成约定，这些用 2xx 表达不了。留空即保持旧行为。
+        type: string
+      health_check_headers:
+        type: string
       health_check_type:
         type: string
       health_check_url:
+        type: string
+      image_name:
+        description: |-
+          发布时用到的镜像信息。之前它们在「创建发布任务」表单里靠人手填，
+          每个应用其实固定不变——放到应用上，发布时自动带出，才不会填错。
         type: string
       listen_port:
         type: integer
@@ -124,6 +238,9 @@ definitions:
     type: object
   model.ApplicationResponse:
     properties:
+      build_param_template_id:
+        description: 应用级参数模板：覆盖项目默认
+        type: integer
       c_name:
         type: string
       created_at:
@@ -131,9 +248,19 @@ definitions:
       deployment_count:
         description: 部署配置数量
         type: integer
+      deployment_param_template_id:
+        type: integer
       description:
         type: string
       e_name:
+        type: string
+      harbor_project:
+        type: string
+      health_check_body_contains:
+        type: string
+      health_check_expected_status:
+        type: string
+      health_check_headers:
         type: string
       health_check_type:
         type: string
@@ -141,8 +268,17 @@ definitions:
         type: string
       id:
         type: integer
+      image_name:
+        type: string
       listen_port:
         type: integer
+      publish_blockers:
+        description: |-
+          PublishBlockers 发布前置阻断项（仓库没模板 / 没 Harbor 项目 / 没镜像名）。
+          列表直接给出，用户在点「发布」之前就能看到为什么发不出去。
+        items:
+          type: string
+        type: array
       repo_id:
         type: integer
       updated_at:
@@ -188,6 +324,9 @@ definitions:
         type: string
       endpoint:
         type: string
+      has_credential:
+        description: HasCredential 只回「有没有配 AK/SK」，密钥本身永不回显
+        type: boolean
       id:
         type: integer
       name:
@@ -205,7 +344,30 @@ definitions:
     type: object
   model.DeployTask:
     properties:
+      batch_id:
+        description: |-
+          BatchID / BatchSeq：批量发布。同一次批量发布的多条任务共用一个 batch_id，
+          按 batch_seq 串行执行——一个成功才发下一个，避免同时把集群打满、
+          也避免失败后不知道该停在哪。
+        type: string
+      batch_on_failure:
+        type: string
+      batch_seq:
+        type: integer
+      build_params:
+        description: |-
+          BuildParams / DeployParams 是这条任务实际生效的参数快照（JSON 对象）。
+          之前详情只有状态和镜像，用户想知道「这次几副本、探针多少秒」只能去翻模板；
+          参数模板以后被改掉，历史任务也还能看出当时到底用了什么。
+        type: string
+      changes:
+        description: |-
+          Changes 记录这次部署实际改动了哪些 K8s 资源（JSON 数组）。
+          用户问「这次发了什么」时，光看状态 SUCCESS 没有意义。
+        type: string
       created_at:
+        type: string
+      deploy_params:
         type: string
       deployment_name:
         type: string
@@ -219,10 +381,18 @@ definitions:
         type: string
       id:
         type: integer
+      image_digest:
+        description: ImageDigest 是权威的镜像标识：按 digest 部署，避免「同名 tag 被重推」导致跑的不是发布的那份代码
+        type: string
       image_name:
         type: string
       image_tag:
         type: string
+      jenkins_build_number:
+        description: |-
+          JenkinsBuildNumber 记录本次发布会话对应的 Jenkins 构建号。
+          没有它就没法去 Jenkins 取 console 日志，页面上的「构建日志」也打不开。
+        type: integer
       jenkins_job_name:
         type: string
       k8s_cluster_id:
@@ -232,14 +402,46 @@ definitions:
         type: string
       log_path:
         type: string
+      message:
+        description: |-
+          Message 是最近一次状态迁移的说明（失败原因、构建结果等）。
+          之前这些信息只写进日志和 Asynq 的 LastErr，页面上完全看不到，
+          用户只能看到「失败」两个字，不知道该去查 Jenkins、Harbor 还是 K8s。
+        type: string
+      operator:
+        description: |-
+          Operator 发起人（网关注入的 X-User-Name）。回滚任务记 "system(auto-rollback)"。
+          出事时第一个要问的就是"谁发的"，之前这个信息只能靠 Jenkins 日志倒推。
+        type: string
       project_id:
         type: integer
+      rollback_from:
+        description: RollbackFrom 非 0 表示这是一次回滚，值是「回到的那个任务」的 id。
+        type: integer
+      skip_build:
+        description: SkipBuild 为 true 时不触发 Jenkins：回滚复用已构建好的镜像。
+        type: boolean
       started_at:
         type: string
       status:
         description: PENDING, BUILDING, PUSHING, DEPLOYING, SUCCESS, FAILED
         type: string
       updated_at:
+        type: string
+    type: object
+  model.DeployTaskEvent:
+    properties:
+      created_at:
+        type: string
+      from:
+        type: string
+      id:
+        type: integer
+      message:
+        type: string
+      task_id:
+        type: integer
+      to:
         type: string
     type: object
   model.DeploymentTemplate:
@@ -358,11 +560,25 @@ definitions:
         type: string
       description:
         type: string
+      has_credential:
+        description: HasCredential 只回「有没有配密码」，密码本身永不回显
+        type: boolean
       id:
         type: integer
       name:
         type: string
       password:
+        type: string
+      pull_url:
+        description: |-
+          PullURL 集群内可达地址（部署清单里用的 registry）。
+          推送地址常是宿主机 IP 或网关域名，集群里的 Pod 未必能解析，必须分开配。
+          留空表示和 URL 一致。
+        type: string
+      push_url:
+        description: |-
+          PushURL 构建机 docker push 用的地址（Jenkins 里常是 localhost:5000）。
+          留空表示和 URL 一致。
         type: string
       updated_at:
         type: string
@@ -389,6 +605,9 @@ definitions:
         type: boolean
       environment:
         type: string
+      has_credential:
+        description: HasCredential 只回「有没有配凭据」，证书私钥/Token 永不回显
+        type: boolean
       id:
         type: integer
       is_active:
@@ -412,10 +631,21 @@ definitions:
         items:
           $ref: '#/definitions/model.Application'
         type: array
+      build_param_template_id:
+        type: integer
+      build_template_id:
+        description: 项目默认模板：应用×环境没指定时用它；留空回退 repo_templates 第一个
+        type: integer
       c_name:
         type: string
       created_at:
         type: string
+      default_branch:
+        type: string
+      deployment_param_template_id:
+        type: integer
+      deployment_template_id:
+        type: integer
       deployment_templates:
         description: 添加与部署模板的多对多关联关系
         items:
@@ -423,6 +653,16 @@ definitions:
         type: array
       e_name:
         type: string
+      external_id:
+        type: integer
+      external_path:
+        description: ExternalPath 项目在站点里的完整路径（owner/repo）。GitHub/Gitee 的分支接口只认路径
+        type: string
+      git_server_id:
+        description: |-
+          来源站点：从哪个 Git 站点同步来的（配置管理 → 代码仓库）。
+          ExternalID 是站点内的项目 ID，同步时用它认领，避免重复建。
+        type: integer
       id:
         type: integer
       platform:
@@ -461,6 +701,9 @@ definitions:
         type: string
       description:
         type: string
+      has_credential:
+        description: HasCredential 只用于返回给前端「有没有配凭据」，私钥/密码本身永不回显
+        type: boolean
       host:
         type: string
       id:
@@ -493,11 +736,136 @@ definitions:
       pipeline:
         type: string
       template:
-        allOf:
-        - $ref: '#/definitions/model.BuildTemplate'
+        $ref: '#/definitions/model.BuildTemplate'
         description: 指定关联字段
       template_id:
         type: integer
+    type: object
+  service.DeployPreflight:
+    properties:
+      application_id:
+        type: integer
+      application_name:
+        type: string
+      blockers:
+        description: 阻断项：不补齐就发不出去
+        items:
+          type: string
+        type: array
+      build_source:
+        type: string
+      build_template_id:
+        type: integer
+      build_template_name:
+        type: string
+      config_id:
+        description: ConfigID=0 表示这个应用在这个环境下还没配部署配置
+        type: integer
+      deployment_name:
+        type: string
+      deployment_template_id:
+        type: integer
+      deployment_template_name:
+        type: string
+      env_id:
+        type: integer
+      env_name:
+        type: string
+      harbor_project:
+        type: string
+      image_name:
+        type: string
+      jenkins_job_name:
+        type: string
+      k8s_cluster_id:
+        description: 部署目标（来自部署配置；表单里可以覆盖）
+        type: integer
+      k8s_cluster_name:
+        type: string
+      k8s_namespace:
+        type: string
+      ready:
+        description: Ready=false 时 Blockers 里一定有内容，前端据此禁止提交
+        type: boolean
+      release_prefix:
+        description: ReleasePrefix 只在 build_source=release 时非空：发布时按它自动取最新 tag
+        type: string
+      repo_id:
+        type: integer
+      repo_name:
+        type: string
+      warnings:
+        description: 提示项：能发，但要让用户知道用的是回退策略
+        items:
+          type: string
+        type: array
+    type: object
+  service.PreviewRequest:
+    properties:
+      deployment_name:
+        type: string
+      env_id:
+        type: integer
+      image_tag:
+        description: ImageTag 留空表示「本次构建的产物」，预览里显示成 <新构建>
+        type: string
+      k8s_cluster_id:
+        type: integer
+      k8s_namespace:
+        type: string
+      project_id:
+        type: integer
+    type: object
+  service.PreviewResult:
+    properties:
+      changes:
+        items:
+          $ref: '#/definitions/service.ResourceChange'
+        type: array
+      manifest:
+        description: Manifest 渲染后的最终 YAML：改模板前先看这个，比等发布失败再回滚便宜得多
+        type: string
+      preview_tag:
+        description: 预览用的 tag（留空时是占位值 preview）
+        type: string
+      unresolved:
+        description: Unresolved 没有值的占位符（模板里写了但变量表里没有）
+        items:
+          type: string
+        type: array
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
+  service.ResourceChange:
+    properties:
+      action:
+        description: created / updated / applied
+        type: string
+      after:
+        type: string
+      before:
+        type: string
+      kind:
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+    type: object
+  service.VersionItem:
+    properties:
+      finished_at:
+        type: string
+      id:
+        type: integer
+      image_tag:
+        type: string
+      jenkins_build_number:
+        type: integer
+      operator:
+        type: string
     type: object
   types.ContainerExecRequest:
     properties:
@@ -541,6 +909,7 @@ definitions:
       message:
         type: string
     type: object
+host: localhost:4123
 info:
   contact: {}
   description: Minimal OpenAPI spec for Zebra-CICD endpoints
@@ -732,6 +1101,33 @@ paths:
       summary: 更新应用部署配置
       tags:
       - application-deployments
+  /api/application/template/{id}/copy:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 源部署配置ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 目标环境ID列表
+        in: body
+        name: body
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 复制部署配置到其它环境
+      tags:
+      - application-deployments
   /api/application/template/environment:
     get:
       description: 根据环境ID获取该环境下所有的部署配置
@@ -815,7 +1211,7 @@ paths:
         "201":
           description: Created
           schema:
-            $ref: '#/definitions/model.Application'
+            $ref: '#/definitions/model.ApplicationResponse'
         "400":
           description: Bad Request
           schema:
@@ -951,6 +1347,53 @@ paths:
       tags:
       - applications
   /api/deploys:
+    get:
+      description: 服务端分页列表，支持按状态/应用/环境筛选；前端不再依赖 sessionStorage 里的任务 id
+      parameters:
+      - description: 状态（PENDING/BUILDING/PUSHING/DEPLOYING/SUCCESS/FAILED）
+        in: query
+        name: status
+        type: string
+      - description: 应用ID
+        in: query
+        name: project_id
+        type: integer
+      - description: 环境ID
+        in: query
+        name: env_id
+        type: integer
+      - default: 1
+        description: 页码
+        in: query
+        name: page
+        type: integer
+      - default: 10
+        description: 每页条数
+        in: query
+        name: size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  allOf:
+                  - $ref: '#/definitions/types.PageResponse'
+                  - properties:
+                      records:
+                        items:
+                          $ref: '#/definitions/model.DeployTask'
+                        type: array
+                    type: object
+              type: object
+      summary: 部署任务列表
+      tags:
+      - deploys
     post:
       consumes:
       - application/json
@@ -1015,6 +1458,236 @@ paths:
               type: string
             type: object
       summary: 根据ID获取部署任务
+      tags:
+      - deploys
+  /api/deploys/{id}/cancel:
+    post:
+      parameters:
+      - description: 任务ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/types.Response'
+      summary: 取消发布任务
+      tags:
+      - deploys
+  /api/deploys/{id}/events:
+    get:
+      description: 按发生顺序返回每次状态迁移（from/to/message/时间），用于详情页画时间线
+      parameters:
+      - description: 任务ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.DeployTaskEvent'
+                  type: array
+              type: object
+      summary: 部署任务状态时间线
+      tags:
+      - deploys
+  /api/deploys/{id}/logs:
+    get:
+      description: 优先从 Jenkins 取该次构建的 console 输出；取不到时退回任务上记录的本地日志文件
+      parameters:
+      - description: 任务ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  additionalProperties:
+                    type: string
+                  type: object
+              type: object
+      summary: 查看构建日志
+      tags:
+      - deploys
+  /api/deploys/{id}/previous-success:
+    get:
+      parameters:
+      - description: 任务ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeployTask'
+              type: object
+      summary: 上一个成功版本（回滚目标）
+      tags:
+      - deploys
+  /api/deploys/{id}/redeploy:
+    post:
+      description: 复制一条历史任务的参数，新建一条任务并排队；原任务记录保持不变
+      parameters:
+      - description: 原任务ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeployTask'
+              type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 重新发布
+      tags:
+      - deploys
+  /api/deploys/{id}/rollback:
+    post:
+      parameters:
+      - description: 任务ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: target=previous 时回滚到上一个成功版本
+        in: query
+        name: target
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.DeployTask'
+              type: object
+      summary: 回滚到指定任务（或它的上一成功版本）
+      tags:
+      - deploys
+  /api/deploys/{id}/versions:
+    get:
+      parameters:
+      - description: 任务ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/service.VersionItem'
+                  type: array
+              type: object
+      summary: 版本历史
+      tags:
+      - deploys
+  /api/deploys/preflight:
+    get:
+      description: 根据应用与环境解析出 Jenkins 任务、模板、镜像等发布参数，并给出缺失项
+      parameters:
+      - description: 应用ID
+        in: query
+        name: application_id
+        required: true
+        type: integer
+      - description: 环境ID
+        in: query
+        name: env_id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.DeployPreflight'
+              type: object
+      summary: 发布前参数解析
+      tags:
+      - deploys
+  /api/deploys/preview:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 预览参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/service.PreviewRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/types.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.PreviewResult'
+              type: object
+      summary: 发布前预览（dry-run）
       tags:
       - deploys
   /api/environments:

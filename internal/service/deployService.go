@@ -73,7 +73,7 @@ func (s *DeployService) getK8sClient(clusterID uint) (*kubernetes.Clientset, err
 
 func NewDeployService(db *gorm.DB, cfg *config.Config, queueClient *queue.Client) *DeployService {
 	gc := core.NewGitLabClient(cfg.GitLabURL, cfg.GitLabToken)
-	hc := core.NewHarborClient(cfg.HarborURL)
+	hc := core.NewHarborClientWithAuth(cfg.HarborURL, cfg.HarborUser, cfg.HarborPassword)
 	jc := core.NewJenkinsClient(cfg.JenkinsURL, cfg.JenkinsUser, cfg.JenkinsPass)
 
 	return &DeployService{
