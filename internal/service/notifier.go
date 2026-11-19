@@ -2,8 +2,12 @@ package service
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -26,7 +30,30 @@ import (
 const (
 	keyNotifyWebhook = "cicd.notify.feishu_webhook"
 	keyNotifyOnDone  = "cicd.notify.on_finish"
+	keyNotifySecret  = "cicd.notify.feishu_secret"
 )
+
+// notifySecret 签名密钥。留空 = 机器人没开签名校验，请求里不带 timestamp/sign。
+func notifySecret() string {
+	return strings.TrimSpace(platformconfig.String(keyNotifySecret, os.Getenv("ZEBRA_FEISHU_SECRET")))
+}
+
+// TestNotify 供「测试通知」按钮调用：按当前配置真发一条。
+// 返回的 error 会原样显示给用户——签名错、关键词不匹配、webhook 失效
+// 都必须在这里暴露，否则用户只能等下次真实发布失败才发现通知根本发不出去。
+func TestNotify() error {
+	webhook := strings.TrimSpace(platformconfig.String(keyNotifyWebhook, os.Getenv("ZEBRA_FEISHU_WEBHOOK")))
+	if webhook == "" {
+		return fmt.Errorf("还没配置飞书机器人 Webhook（平台配置 → 通知）")
+	}
+	secret := notifySecret()
+	signed := "未启用签名校验"
+	if secret != "" {
+		signed = "已带签名"
+	}
+	text := fmt.Sprintf("🔔 发布通知测试\n%s\n来自：ZebraOPS 平台配置\n如果看到这条消息，说明 webhook %s 可用", time.Now().Format("2006-01-02 15:04:05"), signed)
+	return postFeishuText(webhook, secret, text)
+}
 
 // notifyTaskFinished 任务到终态后发一条飞书消息（异步调用，调用方 go 出去）。
 func (s *DeployService) notifyTaskFinished(taskID uint) {
@@ -51,7 +78,7 @@ func (s *DeployService) notifyTaskFinished(taskID uint) {
 	}
 
 	text := s.composeTaskMessage(&task)
-	if err := postFeishuText(webhook, text); err != nil {
+	if err := postFeishuText(webhook, notifySecret(), text); err != nil {
 		log.S().Warnf("Task %d 通知发送失败: %v", taskID, err)
 	}
 }
@@ -128,12 +155,29 @@ func defaultStr(v, def string) string {
 	return v
 }
 
+// feishuSign 计算自定义机器人「签名校验」的 sign。
+//
+// 飞书的算法是 hmac_sha256(key=timestamp+"\n"+secret, msg="")，再 base64。
+// 注意 key 是拼好的整串，消息体为空——写成 key=secret、msg=timestamp 会永远验不过。
+func feishuSign(secret string, ts int64) string {
+	stringToSign := fmt.Sprintf("%d\n%s", ts, secret)
+	mac := hmac.New(sha256.New, []byte(stringToSign))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
 // postFeishuText 往自定义机器人发一条纯文本消息。
-func postFeishuText(webhook, text string) error {
-	payload, err := json.Marshal(map[string]any{
+// secret 非空时按飞书要求带上 timestamp + sign。
+func postFeishuText(webhook, secret, text string) error {
+	body := map[string]any{
 		"msg_type": "text",
 		"content":  map[string]string{"text": text},
-	})
+	}
+	if strings.TrimSpace(secret) != "" {
+		ts := time.Now().Unix()
+		body["timestamp"] = fmt.Sprintf("%d", ts)
+		body["sign"] = feishuSign(secret, ts)
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
@@ -143,8 +187,32 @@ func postFeishuText(webhook, text string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("飞书返回 HTTP %d", resp.StatusCode)
+		return fmt.Errorf("飞书返回 HTTP %d: %s", resp.StatusCode, clipStr(string(raw), 200))
+	}
+	// 飞书签名错、关键词不匹配等业务错误都返回 HTTP 200，真码在响应体里：
+	// 只看状态码会把「一条都没发出去」当成发送成功。
+	var r struct {
+		Code       *int   `json:"code"`
+		Msg        string `json:"msg"`
+		StatusCode *int   `json:"StatusCode"`
+		StatusMsg  string `json:"StatusMessage"`
+	}
+	if err := json.Unmarshal(raw, &r); err == nil {
+		if r.Code != nil && *r.Code != 0 {
+			return fmt.Errorf("飞书拒绝（code=%d）：%s", *r.Code, r.Msg)
+		}
+		if r.StatusCode != nil && *r.StatusCode != 0 {
+			return fmt.Errorf("飞书拒绝（code=%d）：%s", *r.StatusCode, r.StatusMsg)
+		}
 	}
 	return nil
+}
+
+func clipStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }

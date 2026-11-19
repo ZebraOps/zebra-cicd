@@ -249,7 +249,8 @@ func main() {
 
 	// API routes
 	api.RegisterDeployRoutes(r, deploySvc)
-	api.RegisterDeployOperationRoutes(r, deploySvc)
+	api.RegisterDeployOperationRoutes(r, deploySvc)
+	api.RegisterNotifyRoutes(r)
 	api.RegisterReleaseDiffRoutes(r, deploySvc)
 	api.RegisterApprovalRoutes(r, deploySvc)
 	api.RegisterDeployStatsRoutes(r, service.NewDeployStatService(db))

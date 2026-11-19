@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +53,7 @@ func TestPostFeishuText(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := postFeishuText(srv.URL, "hello\n世界"); err != nil {
+	if err := postFeishuText(srv.URL, "", "hello\n世界"); err != nil {
 		t.Fatalf("发送失败: %v", err)
 	}
 	if got["msg_type"] != "text" {
@@ -69,7 +71,69 @@ func TestPostFeishuTextReportsHTTPError(t *testing.T) {
 		w.WriteHeader(500)
 	}))
 	defer srv.Close()
-	if err := postFeishuText(srv.URL, "x"); err == nil {
+	if err := postFeishuText(srv.URL, "", "x"); err == nil {
 		t.Fatal("HTTP 500 应该返回错误")
+	}
+}
+
+// 签名：payload 要带 timestamp + sign，且 sign 与飞书算法一致
+func TestPostFeishuTextSignsWhenSecretSet(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &got)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"success"}`))
+	}))
+	defer srv.Close()
+
+	secret := "test-secret-123"
+	if err := postFeishuText(srv.URL, secret, "hi"); err != nil {
+		t.Fatalf("发送失败: %v", err)
+	}
+	tsStr, _ := got["timestamp"].(string)
+	sign, _ := got["sign"].(string)
+	if tsStr == "" || sign == "" {
+		t.Fatalf("带 secret 时必须带 timestamp/sign，实际 %v", got)
+	}
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		t.Fatalf("timestamp 不是整数: %v", tsStr)
+	}
+	if want := feishuSign(secret, ts); sign != want {
+		t.Fatalf("sign 不匹配：got %s want %s", sign, want)
+	}
+}
+
+// 不带 secret 时不该带签名字段（机器人没开校验，带错签反而可能被拒）
+func TestPostFeishuTextNoSignWithoutSecret(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &got)
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}))
+	defer srv.Close()
+
+	if err := postFeishuText(srv.URL, "", "hi"); err != nil {
+		t.Fatalf("发送失败: %v", err)
+	}
+	if _, ok := got["sign"]; ok {
+		t.Fatalf("没配 secret 不该带 sign: %v", got)
+	}
+}
+
+// 飞书业务错误（签名不匹配）返回 HTTP 200，只有响应体 code 非 0 —— 必须报错
+func TestPostFeishuTextReportsBodyCodeError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":19021,"msg":"sign match fail or timestamp is not within one hour from current time"}`))
+	}))
+	defer srv.Close()
+
+	err := postFeishuText(srv.URL, "wrong-secret", "x")
+	if err == nil {
+		t.Fatal("HTTP 200 + code=19021 必须返回错误，否则签名错会被当成发送成功")
+	}
+	if !strings.Contains(err.Error(), "19021") {
+		t.Fatalf("错误信息要带飞书 code，实际: %v", err)
 	}
 }

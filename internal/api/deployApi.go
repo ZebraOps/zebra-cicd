@@ -829,6 +829,24 @@ func RegisterDeployOperationRoutes(r *gin.Engine, svc *service.DeployService) {
 	}
 }
 
+// TestNotifyHandler 「测试通知」按钮：按当前配置真发一条到飞书群。
+// 失败原因原样返回，签名错/关键词不匹配/机器人被移除都要当场看见。
+func TestNotifyHandler(c *gin.Context) {
+	if err := service.TestNotify(); err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"sent": true})
+}
+
+// RegisterNotifyRoutes 通知相关动作
+func RegisterNotifyRoutes(r *gin.Engine) {
+	g := r.Group("/api/notify")
+	{
+		g.POST("/test", func(c *gin.Context) { TestNotifyHandler(c) })
+	}
+}
+
 // GetReleaseDiffHandler 内容级差异：本次发布的渲染快照 vs 上一次成功发布的渲染快照。
 //
 // 与 /deploys/{id} 里的 changes 不同：changes 是 apply 之后从集群读回来的
