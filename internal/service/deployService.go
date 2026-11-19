@@ -24,6 +24,7 @@ import (
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // TaskEnqueuer 把「入队」抽成接口：既让 service 不直接依赖 asynq 客户端，
@@ -68,6 +69,19 @@ func (s *DeployService) getK8sClient(clusterID uint) (*kubernetes.Clientset, err
 		cluster.ClientKey,
 		cluster.Token,
 		cluster.SkipVerify,
+	)
+}
+
+// getRestConfig 与 getK8sClient 同源，只是返回 rest.Config —— exec 探针（SPDY）
+// 需要它，而 clientset 里拿不到。
+func (s *DeployService) getRestConfig(clusterID uint) (*rest.Config, error) {
+	var cluster model.K8SCluster
+	if err := s.db.First(&cluster, clusterID).Error; err != nil {
+		return nil, err
+	}
+	return core.NewRestConfigFromClusterConfig(
+		cluster.ApiServer, cluster.CaCert, cluster.ClientCert,
+		cluster.ClientKey, cluster.Token, cluster.SkipVerify,
 	)
 }
 
@@ -749,7 +763,8 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 		// 9. Pod Ready 之后再探一次应用自身的健康检查（readiness 不代表应用真能用）
 		dep, getErr := clientset.AppsV1().Deployments(t.Namespace).Get(ctx, t.Name, metav1.GetOptions{})
 		if getErr == nil {
-			health, herr := s.checkApplicationHealth(ctx, clientset, t.Namespace, dep, healthCheckSpec{
+			restCfg, _ := s.getRestConfig(task.K8sClusterID)
+			health, herr := s.checkApplicationHealth(ctx, clientset, restCfg, t.Namespace, dep, healthCheckSpec{
 				Type:           app.HealthCheckType,
 				URL:            app.HealthCheckURL,
 				ExpectedStatus: app.HealthCheckExpectedStatus,

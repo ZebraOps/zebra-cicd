@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -13,6 +15,10 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	kubescheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/remotecommand"
+	utilexec "k8s.io/utils/exec"
 )
 
 // deploymentTarget 是一份 YAML 里需要等就绪的 Deployment
@@ -165,7 +171,16 @@ const healthCheckTimeout = 30 * time.Second
 // 为什么需要：K8s 的 readiness 只说明容器活着；应用可能 500、依赖没连上。
 // 走 API Server 的 Pod proxy 发请求，不要求控制面能直连 Pod IP
 // （kind 里 Pod 在 Docker 网络中，CICD 容器根本路由不过去）。
-func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset kubernetes.Interface, ns string, dep *appsv1.Deployment, spec healthCheckSpec, fallbackPort int) (string, error) {
+func (s *DeployService) checkApplicationHealth(ctx context.Context, clientset kubernetes.Interface, restCfg *rest.Config, ns string, dep *appsv1.Deployment, spec healthCheckSpec, fallbackPort int) (string, error) {
+	// exec 探针：在容器里执行一条命令，退出码 0 才算健康。
+	// 场景：只暴露 gRPC / 只监听内网端口 / 需要一个只读 DB 连通性检查的服务，
+	// HTTP 探针根本表达不了。
+	if spec.Type == "exec" {
+		if strings.TrimSpace(spec.URL) == "" {
+			return "", nil // 没配命令就跳过，不假装检查过
+		}
+		return s.runExecProbe(ctx, clientset, restCfg, ns, dep, spec)
+	}
 	if spec.URL == "" || (spec.Type != "" && spec.Type != "http") {
 		return "", nil // 没配就跳过，不假装检查过
 	}
@@ -299,4 +314,119 @@ func healthPassMessage(pod, path string, code int, expr, bodyContains string, pa
 		base = fmt.Sprintf("健康检查通过（%d/%d Pod，GET %s 返回 %d，期望 %s）", passed, total, path, code, expr)
 	}
 	return base
+}
+
+// runExecProbe 在 Pod 里执行健康检查命令（type=exec 时 URL 字段存命令）。
+//
+// 为什么用 exec 而不是自己建 TCP 连接：kind 里 Pod 在 Docker 网络，CICD 容器
+// 路由不过去；而 exec 走 API Server 的 SPDY，不需要任何网络可达性。
+func (s *DeployService) runExecProbe(ctx context.Context, clientset kubernetes.Interface, restCfg *rest.Config, ns string, dep *appsv1.Deployment, spec healthCheckSpec) (string, error) {
+	command := strings.TrimSpace(spec.URL)
+	if restCfg == nil {
+		return "", fmt.Errorf("exec 健康检查需要集群 rest 配置（读不到集群凭据）")
+	}
+
+	selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+	if err != nil || selector.Empty() {
+		return "", fmt.Errorf("拿不到 Deployment 选择器，无法定位 Pod 做健康检查")
+	}
+
+	deadline := time.Now().Add(healthCheckTimeout)
+	var lastErr string
+	for {
+		pods, listErr := clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+		if listErr == nil {
+			hash := currentPodTemplateHash(ctx, clientset, dep)
+			for _, pod := range pods.Items {
+				if hash != "" && pod.Labels["pod-template-hash"] != hash {
+					continue
+				}
+				if !podReady(pod) {
+					continue
+				}
+				container := ""
+				if len(pod.Spec.Containers) > 0 {
+					container = pod.Spec.Containers[0].Name
+				}
+				out, code, execErr := execInPod(ctx, restCfg, ns, pod.Name, container, command)
+				if execErr == nil && code == 0 {
+					return fmt.Sprintf("健康检查通过（exec %q 退出码 0%s）", command, shortOut(out)), nil
+				}
+				if execErr != nil {
+					lastErr = fmt.Sprintf("%s: %v", pod.Name, execErr)
+				} else {
+					lastErr = fmt.Sprintf("%s: 命令退出码 %d%s", pod.Name, code, shortOut(out))
+				}
+				break // 只探第一个就绪 Pod 即可（与 HTTP 探针的 allPods=false 一致）
+			}
+		}
+		if time.Now().After(deadline) {
+			if lastErr == "" {
+				lastErr = "没有可用的 Pod"
+			}
+			return "", fmt.Errorf("健康检查失败（%s 内未通过）：%s", healthCheckTimeout, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("健康检查被取消: %v", ctx.Err())
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// execInPod 在容器里执行一条 shell 命令，返回合并输出与退出码。
+//
+// 走 SPDY exec（与网页终端同一条链路），因此不依赖控制面到 Pod 的网络可达性；
+// 超时用 context 控制，避免一条挂死的命令把整次发布卡住。
+func execInPod(ctx context.Context, restCfg *rest.Config, ns, pod, container, command string) (string, int, error) {
+	execCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	clientset, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return "", -1, fmt.Errorf("构造 exec 客户端失败: %w", err)
+	}
+
+	options := &corev1.PodExecOptions{
+		Container: container,
+		Command:   []string{"/bin/sh", "-c", command},
+		Stdout:    true,
+		Stderr:    true,
+	}
+	u := clientset.CoreV1().RESTClient().Post().
+		Resource("pods").
+		Name(pod).
+		Namespace(ns).
+		SubResource("exec").
+		VersionedParams(options, kubescheme.ParameterCodec).URL()
+
+	executor, err := remotecommand.NewSPDYExecutor(restCfg, "POST", u)
+	if err != nil {
+		return "", -1, fmt.Errorf("建立 exec 通道失败: %w", err)
+	}
+
+	var buf bytes.Buffer
+	err = executor.StreamWithContext(execCtx, remotecommand.StreamOptions{
+		Stdout: &buf, Stderr: &buf, Tty: false,
+	})
+	if err != nil {
+		var ee utilexec.ExitError
+		if errors.As(err, &ee) {
+			return buf.String(), ee.ExitStatus(), nil
+		}
+		return buf.String(), -1, err
+	}
+	return buf.String(), 0, nil
+}
+
+// shortOut 把命令输出压成一句话（最多 80 字），失败时要让人看见原因
+func shortOut(out string) string {
+	out = strings.TrimSpace(strings.ReplaceAll(out, "\n", " "))
+	if out == "" {
+		return ""
+	}
+	if len(out) > 80 {
+		out = out[:80] + "…"
+	}
+	return "，输出: " + out
 }
