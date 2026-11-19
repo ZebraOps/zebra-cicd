@@ -2,6 +2,8 @@ package types
 
 import (
 	"net/http"
+	"os"
+	"sync"
 
 	"github.com/ZebraOps/ZebraCICD/pkg/timeutil"
 	"github.com/gin-gonic/gin"
@@ -42,11 +44,35 @@ func PageSuccess(c *gin.Context, total int64, records interface{}) {
 }
 
 // Error 错误响应
+//
+// HTTP 状态码与业务码保持一致：以前无论什么错都返回 HTTP 200 + body.code，
+// 结果是「资源不存在」和「请求成功」在传输层长得一模一样 —— 网关的 4xx/5xx 统计
+// 永远是 0、监控看不见错误、规则也只能靠 body.code 兜。378 个调用点都传的是
+// 标准 http.StatusXxx，所以在这里统一改一处即可。
+//
+// 回滚开关：ZEBRA_LEGACY_ERROR_STATUS=1 时退回「HTTP 200 + body.code」的老行为。
 func Error(c *gin.Context, code int, message string) {
-	c.JSON(http.StatusOK, Response{
+	status := code
+	if status < 400 || status > 599 {
+		status = http.StatusBadRequest
+	}
+	if legacyErrorStatus() {
+		status = http.StatusOK
+	}
+	c.JSON(status, Response{
 		Code:    code,
 		Message: message,
 	})
+}
+
+var legacyOnce sync.Once
+var legacyStatus bool
+
+func legacyErrorStatus() bool {
+	legacyOnce.Do(func() {
+		legacyStatus = os.Getenv("ZEBRA_LEGACY_ERROR_STATUS") == "1"
+	})
+	return legacyStatus
 }
 
 // ErrorWithHttpStatus 带HTTP状态码的错误响应

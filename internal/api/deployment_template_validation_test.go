@@ -108,8 +108,8 @@ func TestCreateDeploymentTemplateHandler_RejectsInvalidContent(t *testing.T) {
 			c, w := newGinContext(http.MethodPost, "/api/templates/deployment", templateBody(t, tc.content), nil)
 			CreateDeploymentTemplateHandler(c, nil)
 
-			if w.Code != http.StatusOK {
-				t.Fatalf("HTTP = %d, want 200（仓库统一契约：HTTP 200 + 业务 code）", w.Code)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）", w.Code)
 			}
 			got := decodeError(t, w)
 			if got.Code != http.StatusBadRequest {
@@ -137,8 +137,8 @@ func TestUpdateDeploymentTemplateHandler_RejectsInvalidContent(t *testing.T) {
 				templateBody(t, tc.content), gin.Params{{Key: "id", Value: "1"}})
 			UpdateDeploymentTemplateHandler(c, svc)
 
-			if w.Code != http.StatusOK {
-				t.Fatalf("HTTP = %d, want 200", w.Code)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）", w.Code)
 			}
 			got := decodeError(t, w)
 			if got.Code != http.StatusBadRequest {

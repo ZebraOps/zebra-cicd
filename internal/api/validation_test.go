@@ -102,9 +102,9 @@ func TestCreateDeployTaskHandler_Validation(t *testing.T) {
 			c, w := newGinContext(http.MethodPost, "/api/deploys", tc.body, nil)
 			createDeployTaskHandler(c, svc)
 
-			// 统一信封：HTTP 恒 200，业务错误码在 body 的 code 里。
-			if w.Code != http.StatusOK {
-				t.Fatalf("HTTP = %d, want 200（业务错误走信封）body=%s", w.Code, w.Body.String())
+			// HTTP 状态码与业务码一致：参数错误就是 400，不再恒 200。
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）body=%s", w.Code, w.Body.String())
 			}
 			got := decodeError(t, w)
 			if got.Code != http.StatusBadRequest {
@@ -138,8 +138,8 @@ func TestGetDeployTaskHandler_InvalidID(t *testing.T) {
 			c, w := newGinContext(http.MethodGet, "/api/deploys/x", "", gin.Params{{Key: "id", Value: tc.id}})
 			getDeployTaskHandler(c, nil)
 
-			if w.Code != http.StatusOK {
-				t.Fatalf("HTTP = %d, want 200（业务错误走信封）", w.Code)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）", w.Code)
 			}
 			got := decodeError(t, w)
 			if got.Code != http.StatusBadRequest {
@@ -176,9 +176,9 @@ func TestDeletePodHandler_Validation(t *testing.T) {
 			c, w := newGinContext(http.MethodDelete, "/api/k8s/clusters/1/pods/default/x", "", tc.params)
 			DeletePodHandler(c, nil)
 
-			// types.Error 统一返回 HTTP 200 + 业务 code，这里断言该契约。
-			if w.Code != http.StatusOK {
-				t.Fatalf("HTTP = %d, want 200", w.Code)
+			// types.Error 现在把业务码同时用作 HTTP 状态码。
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）", w.Code)
 			}
 			got := decodeError(t, w)
 			if got.Code != http.StatusBadRequest {
@@ -215,8 +215,8 @@ func TestRestartDeploymentHandler_Validation(t *testing.T) {
 			c, w := newGinContext(http.MethodPost, "/api/k8s/clusters/1/deployments/x/restart", "", tc.params)
 			RestartDeploymentHandler(c, nil)
 
-			if w.Code != http.StatusOK {
-				t.Fatalf("HTTP = %d, want 200", w.Code)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）", w.Code)
 			}
 			got := decodeError(t, w)
 			if got.Code != http.StatusBadRequest || got.Message != tc.wantMessage {
@@ -230,8 +230,8 @@ func TestGetClusterByIDHandler_InvalidID(t *testing.T) {
 	c, w := newGinContext(http.MethodGet, "/api/k8s/clusters/x", "", gin.Params{{Key: "id", Value: "abc"}})
 	GetClusterByIDHandler(c, nil)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("HTTP = %d, want 200", w.Code)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）", w.Code)
 	}
 	got := decodeError(t, w)
 	if got.Code != http.StatusBadRequest || got.Message != "invalid id format" {
@@ -264,8 +264,8 @@ func TestGetDeploymentHandler_Validation(t *testing.T) {
 			c, w := newGinContext(http.MethodGet, "/api/k8s/clusters/1/deployments/x", "", tc.params)
 			GetDeploymentHandler(c, nil)
 
-			if w.Code != http.StatusOK {
-				t.Fatalf("HTTP = %d, want 200", w.Code)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP = %d, want 400（HTTP 状态码与业务码一致）", w.Code)
 			}
 			got := decodeError(t, w)
 			if got.Code != http.StatusBadRequest || got.Message != tc.wantMessage {

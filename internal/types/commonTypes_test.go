@@ -78,9 +78,10 @@ func TestErrorEnvelope(t *testing.T) {
 	c, w := newCtx()
 	Error(c, http.StatusBadRequest, "invalid id format")
 
-	// 业务错误统一走 HTTP 200，真正的错误码在 body.code 里（前端依赖该契约）
-	if w.Code != http.StatusOK {
-		t.Fatalf("HTTP = %d, want 200", w.Code)
+	// HTTP 状态码与业务码一致：参数错误就是 400。
+	// 以前恒 200，导致网关 4xx/5xx 统计恒为 0、监控看不见错误。
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("HTTP = %d, want 400", w.Code)
 	}
 	var got envelope
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
