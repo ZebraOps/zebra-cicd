@@ -13,6 +13,9 @@ const (
 	TaskStatusFailed    = "FAILED"
 	// TaskStatusCancelled 用户主动取消。终态，且允许从任何进行中状态进入。
 	TaskStatusCancelled = "CANCELLED"
+	// TaskStatusPendingApproval 生产环境待审批：任务已建但没入队，
+	// 等另一个人批了才进构建。审批被拒/超时同样落到 CANCELLED。
+	TaskStatusPendingApproval = "PENDING_APPROVAL"
 )
 
 // taskStatusTransitions 是显式状态迁移表：from -> 允许进入的 to。
@@ -44,6 +47,8 @@ var taskStatusTransitions = map[string][]string{
 	TaskStatusFailed:    {TaskStatusBuilding},
 	TaskStatusSuccess:   {},
 	TaskStatusCancelled: {},
+	// 待审批只允许两条出路：批准 → PENDING（入队）、拒绝/超时 → CANCELLED。
+	TaskStatusPendingApproval: {TaskStatusPending, TaskStatusCancelled},
 }
 
 // validateTaskStatusTransition 校验 from -> to 是否是合法迁移。

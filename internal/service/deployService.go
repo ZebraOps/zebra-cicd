@@ -112,7 +112,9 @@ func resolveImageTag(t *model.DeployTask) {
 
 // 进行中的任务状态：这些状态下同一个「应用 × 环境」不允许再建新任务，
 // 否则两次发布会同时改一个 Deployment，谁最后 apply 谁赢，另一条还显示成功。
-var activeTaskStatuses = []string{TaskStatusPending, TaskStatusBuilding, TaskStatusPushing, TaskStatusDeploying}
+// PENDING_APPROVAL 也算「进行中」：同一应用同一环境不该同时挂两条待审批单，
+// 否则批了一条、另一条还在等，环境里到底会部署哪个版本说不清。
+var activeTaskStatuses = []string{TaskStatusPending, TaskStatusPendingApproval, TaskStatusBuilding, TaskStatusPushing, TaskStatusDeploying}
 
 // TaskInFlightError 表示同应用同环境已有进行中的任务。
 type TaskInFlightError struct {
@@ -150,6 +152,10 @@ func (s *DeployService) CreateTask(t *model.DeployTask) error {
 func (s *DeployService) createTaskUnlocked(t *model.DeployTask) error {
 	if err := s.createTaskRecord(t); err != nil {
 		return err
+	}
+	// 生产环境：先入审批，不进队列。批了才由 DecideApproval 调用 enqueueOrFail。
+	if s.isProdEnv(t.EnvID) {
+		return s.requestApproval(t)
 	}
 	return s.enqueueOrFail(t.ID)
 }

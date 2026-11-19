@@ -190,6 +190,19 @@ func main() {
 	gitlabClient := core.NewGitLabClient(cfg.GitLabURL, cfg.GitLabToken)
 	deploySvc := service.NewDeployService(db, cfg, queueClient)
 
+	// 审批超时回收：每分钟扫一次，把过期的待审批任务落成 CANCELLED。
+	// 必须真的改状态——只在前端标「已过期」会让任务永远挂在 PENDING_APPROVAL，
+	// 而同应用同环境互斥会把整个环境锁死发不出去。
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			if n := deploySvc.ExpireOverdueApprovals(); n > 0 {
+				log.S().Infof("审批超时回收：%d 条已自动拒绝", n)
+			}
+		}
+	}()
+
 	// 僵死任务回收：worker 重启后停在 BUILDING 的任务不会自己结束，
 	// 启动时先扫一遍，之后每 10 分钟扫一次。
 	go func() {
@@ -238,6 +251,7 @@ func main() {
 	api.RegisterDeployRoutes(r, deploySvc)
 	api.RegisterDeployOperationRoutes(r, deploySvc)
 	api.RegisterReleaseDiffRoutes(r, deploySvc)
+	api.RegisterApprovalRoutes(r, deploySvc)
 	api.RegisterDeployStatsRoutes(r, service.NewDeployStatService(db))
 	api.RegisterRepoRoutes(r, repoSvc, buildTemplateSvc)
 	// 参数模板：部署/构建模板里 {{KEY}} 的取值来源

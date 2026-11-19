@@ -62,7 +62,8 @@ func (s *DeployService) composeTaskMessage(t *model.DeployTask) string {
 	icon := map[string]string{
 		TaskStatusSuccess:   "✅",
 		TaskStatusFailed:    "❌",
-		TaskStatusCancelled: "⛔",
+		TaskStatusCancelled:       "⛔",
+		TaskStatusPendingApproval: "⏳",
 	}[t.Status]
 	if icon == "" {
 		icon = "ℹ️"
@@ -114,6 +115,8 @@ func statusWord(status string) string {
 		return "失败"
 	case TaskStatusCancelled:
 		return "已取消"
+	case TaskStatusPendingApproval:
+		return "待审批"
 	}
 	return status
 }

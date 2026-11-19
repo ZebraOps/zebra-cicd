@@ -859,3 +859,74 @@ func GetReleaseDiffHandler(c *gin.Context, svc *service.DeployService) {
 func RegisterReleaseDiffRoutes(r *gin.Engine, svc *service.DeployService) {
 	r.GET("/api/deploys/:id/diff", func(c *gin.Context) { GetReleaseDiffHandler(c, svc) })
 }
+
+// ===== 生产发布审批 =====
+
+// ListApprovalsHandler 待审批列表（默认只看 pending）
+func ListApprovalsHandler(c *gin.Context, svc *service.DeployService) {
+	list, err := svc.ListApprovals(c.Query("status"))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, gin.H{"approvals": list, "count": len(list)})
+}
+
+// GetApprovalHandler 单个任务的审批单（详情页展示「谁发起、还剩多久」）
+func GetApprovalHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	appr, err := svc.GetApproval(uint(id))
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, appr)
+}
+
+// decideApprovalHandler 批准/拒绝共用：自己批自己会被 service 拒绝（400）
+func decideApprovalHandler(c *gin.Context, svc *service.DeployService, approve bool) {
+	if !requireCap(c) {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	actor := currentUserName(c)
+	if err := svc.DecideApproval(uint(id), actor, approve, req.Reason); err != nil {
+		act := "reject"
+		if approve {
+			act = "approve"
+		}
+		audit(c, "deploy.approval."+act, "task", fmt.Sprint(id), err.Error(), "failed", 0, uint(id), "")
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	act := "reject"
+	if approve {
+		act = "approve"
+	}
+	audit(c, "deploy.approval."+act, "task", fmt.Sprint(id), "审批完成", "success", 0, uint(id), "")
+	types.Success(c, gin.H{"task_id": id, "approved": approve})
+}
+
+// RegisterApprovalRoutes 生产审批（写操作用 requireCap 拦）
+func RegisterApprovalRoutes(r *gin.Engine, svc *service.DeployService) {
+	g := r.Group("/api")
+	{
+		g.GET("/approvals", func(c *gin.Context) { ListApprovalsHandler(c, svc) })
+		g.GET("/deploys/:id/approval", func(c *gin.Context) { GetApprovalHandler(c, svc) })
+		g.POST("/deploys/:id/approve", func(c *gin.Context) { decideApprovalHandler(c, svc, true) })
+		g.POST("/deploys/:id/reject", func(c *gin.Context) { decideApprovalHandler(c, svc, false) })
+	}
+}
