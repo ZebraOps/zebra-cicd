@@ -236,6 +236,7 @@ func main() {
 
 	// API routes
 	api.RegisterDeployRoutes(r, deploySvc)
+	api.RegisterDeployOperationRoutes(r, deploySvc)
 	api.RegisterDeployStatsRoutes(r, service.NewDeployStatService(db))
 	api.RegisterRepoRoutes(r, repoSvc, buildTemplateSvc)
 	// 参数模板：部署/构建模板里 {{KEY}} 的取值来源

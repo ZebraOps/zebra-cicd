@@ -109,6 +109,11 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 
+	svc.RecordOperation(service.DeployOperation{
+		Action: "deploy", TaskID: req.ID, Operator: currentUserName(c),
+		Status: "accepted", Message: "发布任务已创建",
+		Target: fmt.Sprintf("project=%d env=%d", req.ProjectID, req.EnvID),
+	})
 	types.Success(c, gin.H{"task_id": req.ID})
 }
 
@@ -151,6 +156,11 @@ func createBatchHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "batch", BatchID: batchID, Operator: currentUserName(c),
+		Status: "accepted", Message: fmt.Sprintf("批量发布 %d 个应用已入队", len(taskIDs)),
+		Target: fmt.Sprintf("apps=%v", req.ApplicationIDs),
+	})
 	types.Success(c, gin.H{"batch_id": batchID, "task_ids": taskIDs, "count": len(taskIDs)})
 }
 
@@ -200,9 +210,17 @@ func cancelBatchHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	n, err := svc.CancelBatch(c.Param("batchID"), currentUserName(c))
 	if err != nil {
+		svc.RecordOperation(service.DeployOperation{
+			Action: "cancel", BatchID: c.Param("batchID"), Operator: currentUserName(c),
+			Status: "failed", Message: err.Error(),
+		})
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "cancel", BatchID: c.Param("batchID"), Operator: currentUserName(c),
+		Status: "accepted", Message: fmt.Sprintf("已取消批次中的 %d 个任务", n),
+	})
 	types.Success(c, gin.H{"cancelled": n})
 }
 
@@ -351,9 +369,17 @@ func redeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	task, err := svc.Redeploy(uint(id))
 	if err != nil {
+		svc.RecordOperation(service.DeployOperation{
+			Action: "redeploy", TaskID: uint(id), Operator: currentUserName(c),
+			Status: "failed", Message: err.Error(),
+		})
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "redeploy", TaskID: uint(id), Operator: currentUserName(c),
+		Status: "accepted", Message: "已按原参数重新发起",
+	})
 	types.Success(c, task)
 }
 
@@ -474,9 +500,18 @@ func rollbackDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 
 	task, err := svc.RollbackTask(sourceID, currentUserName(c))
 	if err != nil {
+		svc.RecordOperation(service.DeployOperation{
+			Action: "rollback", TaskID: sourceID, Operator: currentUserName(c),
+			Status: "failed", Message: err.Error(),
+		})
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "rollback", TaskID: sourceID, Operator: currentUserName(c),
+		Status: "accepted", Message: "回滚任务已入队",
+		Target: "来源任务 " + fmt.Sprint(sourceID),
+	})
 	types.Success(c, task)
 }
 
@@ -500,9 +535,19 @@ func previewDeployHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	res, err := svc.PreviewDeployment(req)
 	if err != nil {
+		svc.RecordOperation(service.DeployOperation{
+			Action: "preview", Operator: currentUserName(c),
+			Status: "failed", Message: err.Error(),
+			Target: fmt.Sprintf("project=%d env=%d", req.ProjectID, req.EnvID),
+		})
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "preview", Operator: currentUserName(c),
+		Status: "accepted", Message: "预览（dry-run）完成",
+		Target: fmt.Sprintf("project=%d env=%d", req.ProjectID, req.EnvID),
+	})
 	types.Success(c, res)
 }
 
@@ -524,9 +569,17 @@ func cancelDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		return
 	}
 	if err := svc.CancelTask(uint(id), currentUserName(c)); err != nil {
+		svc.RecordOperation(service.DeployOperation{
+			Action: "cancel", TaskID: uint(id), Operator: currentUserName(c),
+			Status: "failed", Message: err.Error(),
+		})
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "cancel", TaskID: uint(id), Operator: currentUserName(c),
+		Status: "accepted", Message: "任务已取消",
+	})
 	types.Success(c, gin.H{"task_id": id, "status": service.TaskStatusCancelled})
 }
 
@@ -571,6 +624,11 @@ func retryBatchHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "retry", BatchID: c.Param("batchID"), TaskID: first,
+		Operator: currentUserName(c), Status: "accepted",
+		Message: fmt.Sprintf("从序号 %d 起重试了 %d 个任务", req.FromSeq, n),
+	})
 	types.Success(c, gin.H{"retried": n, "first_task_id": first})
 }
 
@@ -591,6 +649,10 @@ func reorderBatchHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	svc.RecordOperation(service.DeployOperation{
+		Action: "reorder", BatchID: c.Param("batchID"), Operator: currentUserName(c),
+		Status: "accepted", Message: fmt.Sprintf("重排 %d 个任务", len(req.TaskIDs)),
+	})
 	types.Success(c, gin.H{"message": "ok"})
 }
 
@@ -704,5 +766,59 @@ func RegisterDeployStatsRoutes(r *gin.Engine, svc *service.DeployStatService) {
 			}
 			types.Success(c, list)
 		})
+	}
+}
+
+// 部署操作流水：谁在什么时候对哪个任务/批次做过什么（部署类动作的「可回查状态」）。
+//
+// 之前重试/回滚/取消这类动作只返回「已提交」，验证规则无从回查，
+// 只能断言「HTTP 200」——动作被静默丢弃也照样通过。这三个接口就是为了让回查成立。
+func listDeployOperationsHandler(c *gin.Context, svc *service.DeployService) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	list, err := svc.ListOperations(c.Query("action"), c.Query("operator"), limit)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, list)
+}
+
+func listDeployOperationsByTaskHandler(c *gin.Context, svc *service.DeployService) {
+	taskID, err := strconv.Atoi(c.Param("task_id"))
+	if err != nil || taskID <= 0 {
+		types.Error(c, http.StatusBadRequest, "invalid task_id")
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	list, err := svc.ListOperationsByTask(uint(taskID), limit)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, list)
+}
+
+func listDeployOperationsByBatchHandler(c *gin.Context, svc *service.DeployService) {
+	batchID := c.Param("batch_id")
+	if batchID == "" {
+		types.Error(c, http.StatusBadRequest, "batch_id is required")
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	list, err := svc.ListOperationsByBatch(batchID, limit)
+	if err != nil {
+		types.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	types.Success(c, list)
+}
+
+// RegisterDeployOperationRoutes 操作流水查询（只读）
+func RegisterDeployOperationRoutes(r *gin.Engine, svc *service.DeployService) {
+	g := r.Group("/api/deploy-operations")
+	{
+		g.GET("", func(c *gin.Context) { listDeployOperationsHandler(c, svc) })
+		g.GET("/task/:task_id", func(c *gin.Context) { listDeployOperationsByTaskHandler(c, svc) })
+		g.GET("/batch/:batch_id", func(c *gin.Context) { listDeployOperationsByBatchHandler(c, svc) })
 	}
 }
