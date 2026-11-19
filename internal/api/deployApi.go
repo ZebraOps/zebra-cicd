@@ -828,3 +828,34 @@ func RegisterDeployOperationRoutes(r *gin.Engine, svc *service.DeployService) {
 		g.GET("/batch/:batch_id", func(c *gin.Context) { listDeployOperationsByBatchHandler(c, svc) })
 	}
 }
+
+// GetReleaseDiffHandler 内容级差异：本次发布的渲染快照 vs 上一次成功发布的渲染快照。
+//
+// 与 /deploys/{id} 里的 changes 不同：changes 是 apply 之后从集群读回来的
+// 「实际动了什么」，这里是 apply 之前「本来要部署什么」——模板少个变量、
+// HPA 阈值被顺手改，只有后者看得出来。
+func GetReleaseDiffHandler(c *gin.Context, svc *service.DeployService) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		types.Error(c, http.StatusBadRequest, "invalid id format")
+		return
+	}
+	if !ensureTaskInScope(c, svc, uint(id)) {
+		return
+	}
+	changes, err := svc.ReleaseDiff(uint(id))
+	if err != nil {
+		types.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	types.Success(c, gin.H{
+		"task_id": id,
+		"changes": changes,
+		"count":   len(changes),
+	})
+}
+
+// RegisterReleaseDiffRoutes 内容差异（只读）
+func RegisterReleaseDiffRoutes(r *gin.Engine, svc *service.DeployService) {
+	r.GET("/api/deploys/:id/diff", func(c *gin.Context) { GetReleaseDiffHandler(c, svc) })
+}

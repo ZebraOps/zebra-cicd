@@ -721,6 +721,9 @@ func (s *DeployService) deployToK8s(task *model.DeployTask) error {
 	// 6. 解析模板内容并进行参数替换
 	renderedYAML := s.renderTemplate(deploymentTemplate.Content, task)
 
+	// 6.5 存一份渲染快照：apply 之前就落库，失败任务也能看「本来要部署什么」
+	s.SaveReleaseSnapshot(task, renderedYAML)
+
 	// 7. 解析YAML并创建K8s资源
 	dyn, dynErr := s.getDynamicClientByCluster(cluster)
 	if dynErr != nil {
