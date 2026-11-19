@@ -203,6 +203,15 @@ func (s *K8SService) TriggerCronJob(clusterID uint, namespace, name string) (str
 			Name:      fmt.Sprintf("%s-manual-%d", name, time.Now().Unix()),
 			Namespace: namespace,
 			Labels:    map[string]string{"zebraops/triggered-from": name, "zebraops/trigger": "manual"},
+			// 挂到 CronJob 名下：否则删掉 CronJob 后这个 Job 变成孤儿，
+			// 既没人清理也看不出它是谁触发的（历史遗留问题）
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "CronJob",
+				Name:       cj.Name,
+				UID:        cj.UID,
+				Controller: ptrBool(true),
+			}},
 		},
 		Spec: cj.Spec.JobTemplate.Spec,
 	}
@@ -262,3 +271,7 @@ func (s *K8SService) GetJobLogs(clusterID uint, namespace, jobName string, tailL
 	}
 	return header + text + fmt.Sprintf("\n# （共 %d 行）", lines), nil
 }
+
+// ptrBool 取 bool 指针：k8s 的 OwnerReference.Controller 是 *bool，
+// 用指针区分「没设置」和「设为 false」。
+func ptrBool(b bool) *bool { return &b }

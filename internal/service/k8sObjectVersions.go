@@ -38,6 +38,13 @@ type K8SObjectVersion struct {
 
 func (K8SObjectVersion) TableName() string { return "k8s_object_versions" }
 
+// KeepObjectVersions 每个对象保留多少份历史。
+//
+// 不清理的后果是确定的：一个 ConfigMap 一天改 10 次，一年就是 3650 份完整内容
+// （data 是 text，几 KB 到几十 KB），表会先撑爆磁盘再拖慢列表查询。
+// 20 份够覆盖「改错了想回两步」的真实场景；更久的靠数据库备份。
+const KeepObjectVersions = 20
+
 // Snapshot 记录一份版本快照（失败不阻断主流程：宁可少一条历史，也不要在改配置时直接失败）
 func (s *K8SService) Snapshot(clusterID uint, kind, namespace, name, operator, action string,
 	data map[string]string, binary map[string][]byte) {
@@ -67,7 +74,23 @@ func (s *K8SService) Snapshot(clusterID uint, kind, namespace, name, operator, a
 		ClusterID: clusterID, Kind: kind, Namespace: namespace, Name: name,
 		Data: string(raw), Keys: joinKeys(keys), Operator: operator, Action: action,
 	}
-	_ = s.db.Create(&v).Error
+	if err := s.db.Create(&v).Error; err == nil {
+		s.pruneObjectVersions(clusterID, kind, namespace, name)
+	}
+}
+
+// pruneObjectVersions 只留最近 KeepObjectVersions 份。
+// 删的是最老的，保留最近的 —— 目录里立刻能看到的，永远是最近改的几版。
+func (s *K8SService) pruneObjectVersions(clusterID uint, kind, namespace, name string) {
+	var ids []uint
+	err := s.db.Model(&K8SObjectVersion{}).
+		Where("cluster_id = ? AND kind = ? AND namespace = ? AND name = ?",
+			clusterID, kind, namespace, name).
+		Order("id DESC").Offset(KeepObjectVersions).Pluck("id", &ids).Error
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	_ = s.db.Where("id IN ?", ids).Delete(&K8SObjectVersion{}).Error
 }
 
 func joinKeys(keys []string) string {

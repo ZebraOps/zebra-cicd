@@ -1132,8 +1132,22 @@ func BatchDeletePodsHandler(c *gin.Context, svc *service.K8SService) {
 		return
 	}
 	ns := req.Namespace
-	if ns == "" {
-		ns = "default"
+	if ns == "" || ns == "all" || ns == "-" {
+		// 之前这里默认成 "default" —— 在「全部命名空间」视图下批量删，
+		// 会把同名 Pod 在 default 里删掉（别的命名空间里的那个还在），
+		// 或者干脆静默失败。跨命名空间必须逐条写明，宁可不删。
+		namespacesOK := true
+		for _, n := range req.Names {
+			if !strings.Contains(n, "/") {
+				namespacesOK = false
+				break
+			}
+		}
+		if !namespacesOK {
+			types.Error(c, http.StatusBadRequest,
+				"未指定命名空间：跨命名空间批量删除请把每个 Pod 写成 <namespace>/<name>")
+			return
+		}
 	}
 
 	type oneResult struct {
@@ -1145,9 +1159,23 @@ func BatchDeletePodsHandler(c *gin.Context, svc *service.K8SService) {
 	}
 	results := make([]oneResult, 0, len(req.Names))
 	okCount := 0
-	for _, name := range req.Names {
-		res, err := svc.DeletePodChecked(uint(id), ns, name)
+	for _, raw := range req.Names {
+		// 允许 <namespace>/<name>：跨命名空间批量删除时每个 Pod 自带命名空间
+		targetNS := ns
+		name := raw
+		if i := strings.Index(raw, "/"); i > 0 {
+			targetNS = raw[:i]
+			name = raw[i+1:]
+		}
+		if targetNS == "" {
+			results = append(results, oneResult{Name: raw, Error: "缺少命名空间"})
+			continue
+		}
+		res, err := svc.DeletePodChecked(uint(id), targetNS, name)
 		one := oneResult{Name: name}
+		if targetNS != ns {
+			one.Name = targetNS + "/" + name
+		}
 		if err != nil {
 			one.Error = err.Error()
 		} else {

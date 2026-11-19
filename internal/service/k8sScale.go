@@ -165,8 +165,10 @@ func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUp
 	if req.CPUTarget != nil && (cpu < 1 || cpu > 100) {
 		return nil, fmt.Errorf("CPU 阈值要在 1–100 之间（收到 %d）", cpu)
 	}
-	if req.MemoryTarget != nil && (mem < 1 || mem > 100) {
-		return nil, fmt.Errorf("内存阈值要在 1–100 之间（收到 %d）", mem)
+	// memory_target = 0 是「删除内存指标」的显式语义（不是「设为 0%」），
+	// 不这么设计就没有办法撤掉一条已经加上的指标——只能去 kubectl patch。
+	if req.MemoryTarget != nil && (*req.MemoryTarget < 0 || *req.MemoryTarget > 100) {
+		return nil, fmt.Errorf("内存阈值要在 1–100 之间，填 0 表示删除该指标（收到 %d）", mem)
 	}
 	if req.ScaleDownStabilizationSeconds != nil &&
 		(*req.ScaleDownStabilizationSeconds < 0 || *req.ScaleDownStabilizationSeconds > 3600) {
@@ -193,7 +195,11 @@ func (s *K8SService) UpdateHPA(clusterID uint, namespace, name string, req HPAUp
 		setHPACPUMetric(h, cpu)
 	}
 	if req.MemoryTarget != nil {
-		setHPAResourceMetric(h, corev1.ResourceMemory, mem)
+		if *req.MemoryTarget == 0 {
+			removeHPAResourceMetric(h, corev1.ResourceMemory)
+		} else {
+			setHPAResourceMetric(h, corev1.ResourceMemory, mem)
+		}
 	}
 	if req.ScaleDownStabilizationSeconds != nil || req.ScaleUpStabilizationSeconds != nil {
 		if h.Spec.Behavior == nil {
@@ -468,4 +474,18 @@ func hpaStabilization(h *autoscalingv2.HorizontalPodAutoscaler, dir string) int3
 		return 0
 	}
 	return *rules.StabilizationWindowSeconds
+}
+
+// removeHPAResourceMetric 摘掉某个资源的指标（如内存）。
+// 留空的 HPA 只会按剩下的指标伸缩；一个指标都不剩时 k8s 会拒绝更新，
+// 调用方应保证至少还有 CPU —— 这里不做业务判断，只做删除。
+func removeHPAResourceMetric(h *autoscalingv2.HorizontalPodAutoscaler, name corev1.ResourceName) {
+	out := h.Spec.Metrics[:0]
+	for _, m := range h.Spec.Metrics {
+		if m.Type == autoscalingv2.ResourceMetricSourceType && m.Resource != nil && m.Resource.Name == name {
+			continue
+		}
+		out = append(out, m)
+	}
+	h.Spec.Metrics = out
 }
