@@ -123,6 +123,14 @@ func Int(key string, def int) int {
 }
 
 // Bool 取布尔配置；只认 1/true/yes/on，其余按 false，读不到回落 def。
+// String 取文本配置；拉不到或没配就回落默认值。
+func String(key, def string) string {
+	if v, ok := raw(key); ok {
+		return v
+	}
+	return def
+}
+
 func Bool(key string, def bool) bool {
 	v, ok := raw(key)
 	if !ok {

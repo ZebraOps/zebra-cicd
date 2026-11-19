@@ -1294,6 +1294,8 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 	// 放 goroutine 里跑：推进失败不能影响状态迁移本身，也不能让 worker 卡在这里。
 	if status == TaskStatusSuccess || status == TaskStatusFailed || status == TaskStatusCancelled {
 		go s.advanceBatchTask(taskID)
+		// 发布结果推飞书：人不会盯着页面等几分钟，失败要主动告知
+		go s.notifyTaskFinished(taskID)
 	}
 
 	// 同一事务里补一条时间线事件。事件写失败不影响主流程（状态已经推进了），
