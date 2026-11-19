@@ -34,6 +34,18 @@ func init() {
 	}
 }
 
+// Invalidate 丢掉缓存，下次读取重新拉一遍。
+//
+// 「测试通知」这类由用户当场触发的动作必须用它：刚保存的 webhook/secret 若还在
+// 30 秒缓存窗口里，测试会用旧值发出去——表现为「刚填好密钥，测试还是失败」，
+// 而真实原因是代码根本没看到新值。
+func Invalidate() {
+	mu.Lock()
+	cache = map[string]string{}
+	fetchedAt = time.Time{}
+	mu.Unlock()
+}
+
 func refreshLocked() {
 	token := os.Getenv("ZEBRA_INTERNAL_TOKEN")
 	if token == "" {

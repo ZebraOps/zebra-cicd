@@ -42,6 +42,8 @@ func notifySecret() string {
 // 返回的 error 会原样显示给用户——签名错、关键词不匹配、webhook 失效
 // 都必须在这里暴露，否则用户只能等下次真实发布失败才发现通知根本发不出去。
 func TestNotify() error {
+	// 必须绕过 30 秒配置缓存：用户刚点保存就来测，缓存里还是旧值
+	platformconfig.Invalidate()
 	webhook := strings.TrimSpace(platformconfig.String(keyNotifyWebhook, os.Getenv("ZEBRA_FEISHU_WEBHOOK")))
 	if webhook == "" {
 		return fmt.Errorf("还没配置飞书机器人 Webhook（平台配置 → 通知）")
