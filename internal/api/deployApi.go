@@ -507,8 +507,14 @@ func rollbackDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 记在**新任务**上：回查「这次回滚」应该按回滚产出的任务 id 查，
+	// 而不是被回滚的那个旧任务（旧任务上只会有一条历史 deploy 记录）
+	newID := uint(0)
+	if task != nil {
+		newID = task.ID
+	}
 	svc.RecordOperation(service.DeployOperation{
-		Action: "rollback", TaskID: sourceID, Operator: currentUserName(c),
+		Action: "rollback", TaskID: newID, Operator: currentUserName(c),
 		Status: "accepted", Message: "回滚任务已入队",
 		Target: "来源任务 " + fmt.Sprint(sourceID),
 	})
