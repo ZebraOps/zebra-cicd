@@ -478,7 +478,7 @@ kubectl create token zebra-sa --duration=87600h
 
 ## 📄 License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)
 
 ## 🧪 测试与质量现状
 
