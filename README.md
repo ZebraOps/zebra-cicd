@@ -117,6 +117,8 @@ SUCCESS / CANCELLED -> 终态
 | `POST /api/deploys/batch` | 建批次（env + 应用列表 + 失败策略） |
 | `GET /api/deploys/batch/:batchID` | 批次详情与进度汇总 |
 | `POST /api/deploys/batch/:batchID/cancel` | 取消整批 |
+| `POST /api/deploys/batch/:batchID/retry` | 重试整批里失败的任务（成功的重跑，失败的重放） |
+| `POST /api/deploys/batch/:batchID/reorder` | 调整批次内队列顺序（只在未开始/等待中生效，已成功的固定队首） |
 
 ### 审计
 
