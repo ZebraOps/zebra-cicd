@@ -259,30 +259,6 @@ SUCCESS / CANCELLED -> 终态
 **为什么 60 秒会断**：转发器 `socket.create_connection(timeout=)` 的 timeout 会留在 socket 上，
 长连接必须 `settimeout(None)`；nginx 侧 `proxy_read_timeout`/`proxy_send_timeout` 要覆盖空闲时间（现为 3600s）。
 
-## 📌 两个容易踩的规则（2026-11 修复）
-
-**1. 部署时只替换镜像 tag，不改动 registry 端口与 digest**
-
-| 输入 | 新 tag | 结果 |
-|---|---|---|
-| `zebra/api:1.0` | `20241104` | `zebra/api:20241104` |
-| `registry:5000/zebra/api:1.0` | `20241104` | `registry:5000/zebra/api:20241104` |
-| `api@sha256:deadbeef` | `20241104` | `api:20241104`（digest 先剥掉） |
-
-判定规则：`@` 之后是 digest 先剥；只有**最后一个 `/` 之后**的冒号才算 tag 分隔符。
-旧实现用 `strings.Split(image, ":")[0]`，把带端口 registry 改成了 `registry:20241104`，会拉错镜像。
-
-**2. Jenkins Job 的三个参数默认值分别对应分支 / 仓库 / tag**
-
-| 参数 | 默认值来源 |
-|---|---|
-| `TARGET_BRANCH` | 构建分支 |
-| `Repo_URL` | 仓库地址 |
-| `Tag` | 镜像 tag |
-
-旧实现 Sprintf 参数整体错位一格（描述拿到分支、`TARGET_BRANCH` 拿到仓库 URL），
-且模板里 `Tag` 的 `defaultValue` 根本没有占位符。值里的 `&`、尖括号现在会做 XML 文本转义。
-
 ## 🛠️ 技术栈
 
 | 类别         | 组件                                          |
@@ -480,11 +456,11 @@ kubectl create token zebra-sa --duration=87600h
 
 ## 📄 License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](./LICENSE)，署名见 [NOTICE](./NOTICE)。
 
 ## 🧪 测试与质量现状
 
-- **Go 单元测试 386 个 / 8 个包**，`go test ./...` 全绿；`go build ./...` 必须通过（`GOTMPDIR` 指向本地临时目录，Windows 下偶发权限问题）。
+- **Go 单元测试 174 个测试函数 / 9 个包**，`go test ./...` 全绿；`go build ./...` 必须通过（`GOTMPDIR` 指向本地临时目录，Windows 下偶发权限问题）。
   发布链路的行为都有守护用例：状态机迁移、就绪等待与快速失败、健康检查判定、自动回滚三条件、YAML→JSON 类型收敛、变更历史不建外键（否则删不掉配置）、批次串行与失败即停。
 - 写操作验证规则有守护测试：`ZebraAgent/tests/test_verify_coverage.py`（每条写操作必须有规则或明确标注不可验证）。
 - 真实链路验证：kind 集群（context `kind-zebra`）上做过删 Pod、Deployment 滚动重启、改应用（`/readyz` → `/healthz`）等端到端演练，含审批与回滚。
@@ -522,15 +498,18 @@ kubectl create token zebra-sa --duration=87600h
 
 | 仓库 | 角色 |
 |---|---|
-| [ZebraAdmin](https://gitlab.com/zebra-ops/zebra-admin) | 前端控制台 |
-| [ZebraGateway](https://gitlab.com/zebra-ops/zebra-gateway) | API 网关（鉴权 + 反向代理） |
-| [ZebraRBAC](https://gitlab.com/zebra-ops/zebra-rbac) | 身份与权限中心 |
-| [ZebraCICD](https://gitlab.com/zebra-ops/zebra-cicd) | 发布 / K8s 执行中枢 |
-| [ZebraRAG](https://gitlab.com/zebra-ops/zebra-rag) | 知识库与检索 |
-| [ZebraAgent](https://gitlab.com/zebra-ops/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
+| [zebra-admin](https://gitlab.com/zebra-ops/zebra-admin) | 前端控制台 |
+| [zebra-gateway](https://gitlab.com/zebra-ops/zebra-gateway) | 网关（鉴权 + 反代） |
+| [zebra-rbac](https://gitlab.com/zebra-ops/zebra-rbac) | 身份与权限中心 |
+| [zebra-cicd](https://gitlab.com/zebra-ops/zebra-cicd) | 发布 / K8s 执行中枢（本仓库） |
+| [zebra-rag](https://gitlab.com/zebra-ops/zebra-rag) | 知识库与检索 |
+| [zebra-agent](https://gitlab.com/zebra-ops/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
+| [zebra-alert](https://gitlab.com/zebra-ops/zebraalert) | 告警接入与响应 |
+| [zebra-job](https://gitlab.com/zebra-ops/zebrajob) | 调度与编排 |
+| [zebra-ops](https://gitlab.com/zebra-ops/zebraops) | 项目门面 + 一键演示栈 |
+| [zebra-web](https://gitlab.com/zebra-ops/zebraweb) | 官网 |
 
 ## 📚 文档
 
-- 设计系统与前端规范：`DESIGN.md`
-- 平台总览、AI Native 改造记录、运维手册：Notion「ZebraOps」空间
-- 本机落地笔记（含踩坑记录）：Obsidian vault `NumaStudio/300_Engineering/zebra-ops/`
+- 平台架构、AI Native 设计、运维手册、路线图：`ZebraAgent/docs/`（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
+- 项目门面与一键演示栈：`../zebra-ops`

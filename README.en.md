@@ -560,15 +560,18 @@ The platform is split by repository, all hosted in the private ZebraOps GitLab g
 
 | Repository | Role |
 |---|---|
-| [ZebraAdmin](https://gitlab.com/zebra-ops/zebra-admin) | Frontend console |
-| [ZebraGateway](https://gitlab.com/zebra-ops/zebra-gateway) | API gateway (auth + reverse proxy) |
-| [ZebraRBAC](https://gitlab.com/zebra-ops/zebra-rbac) | Identity and permission centre |
-| [ZebraCICD](https://gitlab.com/zebra-ops/zebra-cicd) | Release / Kubernetes execution hub |
-| [ZebraRAG](https://gitlab.com/zebra-ops/zebra-rag) | Knowledge base and retrieval |
-| [ZebraAgent](https://gitlab.com/zebra-ops/zebra-agent) | AI layer: MCP tool surface + assistant |
+| [zebra-admin](https://gitlab.com/zebra-ops/zebra-admin) | Frontend console |
+| [zebra-gateway](https://gitlab.com/zebra-ops/zebra-gateway) | Gateway (auth + reverse proxy) |
+| [zebra-rbac](https://gitlab.com/zebra-ops/zebra-rbac) | Identity and permission centre |
+| [zebra-cicd](https://gitlab.com/zebra-ops/zebra-cicd) | Release / Kubernetes execution hub (this repo) |
+| [zebra-rag](https://gitlab.com/zebra-ops/zebra-rag) | Knowledge base and retrieval |
+| [zebra-agent](https://gitlab.com/zebra-ops/zebra-agent) | AI layer: MCP tool surface + assistant |
+| [zebra-alert](https://gitlab.com/zebra-ops/zebraalert) | Alert intake and response |
+| [zebra-job](https://gitlab.com/zebra-ops/zebrajob) | Scheduler and orchestration |
+| [zebra-ops](https://gitlab.com/zebra-ops/zebraops) | Project front door + one-command demo stack |
+| [zebra-web](https://gitlab.com/zebra-ops/zebraweb) | Marketing site |
 
 ## 📚 Documentation
 
-- Design system and frontend conventions: `DESIGN.md`
-- Platform overview, AI-native transformation log, runbooks: Notion "ZebraOps" space
-- Local deployment notes (including pitfalls): Obsidian vault `NumaStudio/300_Engineering/zebra-ops/`
+- Platform architecture, AI-native design, operations manual, roadmap: `ZebraAgent/docs/` (ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP)
+- Project front door and one-command demo stack: `../zebra-ops`
