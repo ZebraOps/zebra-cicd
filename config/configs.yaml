@@ -2,7 +2,7 @@ app:
   Port: 4123
   DatabaseURL: ""   # 由环境变量 ZEBRA_APP_DATABASEURL 注入
   GitLabToken: ""   # 由环境变量 ZEBRA_APP_GITLABTOKEN 注入
-  GitLabURL: "https://git.example.com"
+  GitLabURL: "https://gitlab.example.com"
   HarborURL: "registry.cn-shanghai.aliyuncs.com"
   JenkinsURL: "http://127.0.0.1:8080/"
   JenkinsUser: "jenkins"
