@@ -2,8 +2,10 @@ package core
 
 import (
 	"encoding/base64"
+	"net"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -72,6 +74,17 @@ func NewRestConfigFromClusterConfig(apiServer, caCert, clientCert, clientKey, to
 		config.TLSClientConfig.Insecure = true
 		config.TLSClientConfig.CAData = nil
 		config.TLSClientConfig.CAFile = ""
+	}
+
+	// 只给「建连」设上限（5s），不给整个请求设 Deadline：
+	// 黑洞的 api_server（地址写错、VPC 不通）会让 TCP 握手挂到操作系统默认的 20s+，
+	// 首页探一次集群就把整页读数拖住；而日志流 / watch 是长连接，
+	// 给 config.Timeout 会把它们中途掐断。dialer 只作用于握手，两者都照顾到。
+	if config.Dial == nil {
+		config.Dial = (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
 	}
 
 	return config, nil
