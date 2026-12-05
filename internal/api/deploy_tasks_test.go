@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/config"
-	"github.com/ZebraOps/ZebraCICD/internal/service"
+	"github.com/ZebraOps/zebra-cicd/config"
+	"github.com/ZebraOps/zebra-cicd/internal/service"
 	"github.com/gin-gonic/gin"
 )
 

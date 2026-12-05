@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/core"
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/core"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // TestVerifyImageInHarbor 覆盖"镜像是否真的推到 Harbor"的判定：

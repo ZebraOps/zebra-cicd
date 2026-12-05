@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 )
 
 type JenkinsConfig struct {

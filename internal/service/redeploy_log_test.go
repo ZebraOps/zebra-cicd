@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // TestCopyTaskForRedeploy_CopiesAllPublishFields 覆盖 C18 的字段复制：

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/core"
+	"github.com/ZebraOps/zebra-cicd/internal/core"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"

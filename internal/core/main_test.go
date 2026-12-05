@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/internal/types"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 )
 
 // TestMain 初始化全局日志。

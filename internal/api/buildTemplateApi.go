@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/service"
-	"github.com/ZebraOps/ZebraCICD/internal/types"
-	"github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/service"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
+	"github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 	"github.com/gin-gonic/gin"
 )
 

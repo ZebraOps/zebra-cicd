@@ -1,6 +1,6 @@
 package model
 
-import "github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+import "github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 
 // ParamItem 参数模板里的一项。
 //

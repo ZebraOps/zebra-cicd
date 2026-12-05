@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 	"github.com/spf13/viper"
 )
 

@@ -3,8 +3,8 @@ package handler
 import (
 	"context"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 	"gorm.io/gorm"
 )
 

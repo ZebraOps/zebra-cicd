@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/platformconfig"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/platformconfig"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 )
 
 // 发布结果通知（飞书自定义机器人）。

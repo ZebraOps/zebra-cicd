@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // 默认关闭：配置文件里不开就不回滚（用户自己决定用不用）

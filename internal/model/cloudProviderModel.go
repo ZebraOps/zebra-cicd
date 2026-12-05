@@ -1,6 +1,6 @@
 package model
 
-import "github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+import "github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 
 type CloudProvider struct {
 	ID          uint   `gorm:"primaryKey" json:"id"`

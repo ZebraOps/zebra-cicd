@@ -4,8 +4,8 @@ import (
 	"bufio"
 	"fmt"
 
-	"github.com/ZebraOps/ZebraCICD/internal/types"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 	"github.com/gorilla/websocket" // 确保添加 websocket 导入
 )
 

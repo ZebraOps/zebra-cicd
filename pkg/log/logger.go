@@ -3,7 +3,7 @@ package log
 import (
 	"os"
 
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"

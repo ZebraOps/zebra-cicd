@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"

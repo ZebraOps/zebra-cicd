@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // 多平台浏览：GitLab / GitHub / Gitee / Gitea。

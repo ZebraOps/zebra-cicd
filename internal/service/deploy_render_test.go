@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // TestRenderTemplate 覆盖部署模板的占位符替换与换行归一化。

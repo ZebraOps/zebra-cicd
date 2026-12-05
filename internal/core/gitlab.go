@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 )
 
 type GitLabClient struct {

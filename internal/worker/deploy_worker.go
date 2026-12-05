@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/ZebraOps/ZebraCICD/internal/service"
-	"github.com/ZebraOps/ZebraCICD/pkg/queue"
+	"github.com/ZebraOps/zebra-cicd/internal/service"
+	"github.com/ZebraOps/zebra-cicd/pkg/queue"
 	"github.com/hibiken/asynq"
 )
 

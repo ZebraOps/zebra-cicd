@@ -6,10 +6,10 @@ import (
 	"strings" // 添加缺失的导入
 	"time"    // 添加缺失的导入
 
-	"github.com/ZebraOps/ZebraCICD/internal/handler"
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/types"
-	"github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+	"github.com/ZebraOps/zebra-cicd/internal/handler"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
+	"github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 	"golang.org/x/crypto/ssh"
 )
 

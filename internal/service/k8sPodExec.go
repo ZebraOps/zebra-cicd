@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"github.com/ZebraOps/ZebraCICD/internal/core"
+	"github.com/ZebraOps/zebra-cicd/internal/core"
 	"strings"
 	"time"
 

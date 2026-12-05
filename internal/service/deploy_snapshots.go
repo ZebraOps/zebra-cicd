@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 	"gorm.io/gorm"
 	"gopkg.in/yaml.v2"
 )

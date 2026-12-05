@@ -1,6 +1,6 @@
 package model
 
-import "github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+import "github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 
 // GitServer 代码仓库服务（GitLab / GitHub / Gitee / Gitea…）。
 //

@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/internal/handler"
+	"github.com/ZebraOps/zebra-cicd/internal/handler"
 )
 
 func newCopyService(t *testing.T) *ApplicationService {

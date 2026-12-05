@@ -3,7 +3,7 @@ package api
 import (
 	"strings"
 
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 	"github.com/gin-gonic/gin"
 )
 

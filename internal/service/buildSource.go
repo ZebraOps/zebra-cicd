@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // NormalizeBuildSource 发布源归一化：tag / branch / release 三种，空值当 tag。

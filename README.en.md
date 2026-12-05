@@ -499,12 +499,12 @@ Welcome contributions. Before submitting a Pull Request, please ensure:
 - New API endpoints have Swagger annotations and `swag init` has been re-run
 - Key business logic has unit test coverage
 
-Please file issues at [Issues](https://github.com/ZebraOps/ZebraCICD/issues).
+Please file issues at [Issues](https://github.com/ZebraOps/zebra-cicd/issues).
 
 ## 💬 Contact
 
 - Email: iamnumachen@gmail.com
-- GitHub Issue: [Submit an issue](https://github.com/ZebraOps/ZebraCICD/issues/new)
+- GitHub Issue: [Submit an issue](https://github.com/ZebraOps/zebra-cicd/issues/new)
 
 ## ⚠️ Known Limitations
 

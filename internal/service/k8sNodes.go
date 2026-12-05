@@ -9,7 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/ZebraOps/ZebraCICD/internal/core"
+	"github.com/ZebraOps/zebra-cicd/internal/core"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 

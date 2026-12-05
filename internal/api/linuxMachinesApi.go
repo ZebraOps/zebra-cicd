@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/service" // 添加此行
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/service" // 添加此行
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 	"github.com/gin-gonic/gin"
 )
 

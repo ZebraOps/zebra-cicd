@@ -5,7 +5,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+	"github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 	"github.com/gin-gonic/gin"
 )
 

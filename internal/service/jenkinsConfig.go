@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // Jenkins Job 配置（config.xml）生成

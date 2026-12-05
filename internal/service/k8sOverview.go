@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/core"
+	"github.com/ZebraOps/zebra-cicd/internal/core"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"

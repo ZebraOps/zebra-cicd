@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // 发布结果通知的单元测试：只测「拼出来的话对不对」和「发送失败不会把发布判成失败」。

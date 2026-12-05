@@ -1,7 +1,7 @@
 package model
 
 import (
-	"github.com/ZebraOps/ZebraCICD/internal/fieldcrypt"
+	"github.com/ZebraOps/zebra-cicd/internal/fieldcrypt"
 	"gorm.io/gorm"
 )
 

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/internal/handler"
-	"github.com/ZebraOps/ZebraCICD/internal/service"
+	"github.com/ZebraOps/zebra-cicd/internal/handler"
+	"github.com/ZebraOps/zebra-cicd/internal/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"

@@ -3,7 +3,7 @@ package handler
 import (
 	"gorm.io/gorm"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 type BuildTemplateRepository struct {

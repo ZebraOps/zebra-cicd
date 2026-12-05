@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 
-	"github.com/ZebraOps/ZebraCICD/internal/handler"
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/handler"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 )
 
 type DeploymentTemplateService struct {

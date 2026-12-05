@@ -1,9 +1,9 @@
 package service
 
 import (
-	"github.com/ZebraOps/ZebraCICD/internal/handler"
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/handler"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 )
 
 // ImageRepositoryService 提供通用的镜像仓库存储功能

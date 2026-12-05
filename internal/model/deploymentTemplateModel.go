@@ -1,6 +1,6 @@
 package model
 
-import "github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+import "github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 
 // DeploymentTemplateHistory 部署模板历史记录
 type DeploymentTemplateHistory struct {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // gitHttp 里放各平台共用的 HTTP 细节：建请求、发请求、把错误翻成人话。

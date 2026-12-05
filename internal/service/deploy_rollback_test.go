@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 )
 
 // 回滚只允许回到成功的版本：失败任务没有可用镜像，放过去会让用户以为回滚了。

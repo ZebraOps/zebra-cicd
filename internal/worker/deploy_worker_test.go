@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ZebraOps/ZebraCICD/pkg/queue"
+	"github.com/ZebraOps/zebra-cicd/pkg/queue"
 	"github.com/hibiken/asynq"
 )
 

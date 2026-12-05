@@ -1,6 +1,6 @@
 package model
 
-import "github.com/ZebraOps/ZebraCICD/pkg/timeutil"
+import "github.com/ZebraOps/zebra-cicd/pkg/timeutil"
 
 // ImageRepository 表示通用的镜像仓库信息
 type ImageRepository struct {

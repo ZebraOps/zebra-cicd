@@ -17,8 +17,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/ZebraOps/ZebraCICD/internal/fieldcrypt"
-	"github.com/ZebraOps/ZebraCICD/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/fieldcrypt"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"

@@ -3,8 +3,8 @@ package service
 import (
 	"fmt"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 )
 
 // shouldAutoRollback 纯判定，方便单测：什么情况下该自动回滚。

@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/platformconfig"
-	"github.com/ZebraOps/ZebraCICD/internal/service"
-	"github.com/ZebraOps/ZebraCICD/internal/types"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/platformconfig"
+	"github.com/ZebraOps/zebra-cicd/internal/service"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
 	"github.com/gin-gonic/gin"
 )
 

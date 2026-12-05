@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/ZebraOps/ZebraCICD/internal/service"
-	"github.com/ZebraOps/ZebraCICD/internal/types"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/service"
+	"github.com/ZebraOps/zebra-cicd/internal/types"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket" // 添加 WebSocket 导入
 )

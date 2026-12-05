@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ZebraOps/ZebraCICD/internal/handler"
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/internal/platformconfig"
+	"github.com/ZebraOps/zebra-cicd/internal/handler"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/internal/platformconfig"
 	"gorm.io/gorm"
 )
 

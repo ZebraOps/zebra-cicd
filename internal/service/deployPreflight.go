@@ -3,8 +3,8 @@ package service
 import (
 	"fmt"
 
-	"github.com/ZebraOps/ZebraCICD/internal/model"
-	"github.com/ZebraOps/ZebraCICD/pkg/log"
+	"github.com/ZebraOps/zebra-cicd/internal/model"
+	"github.com/ZebraOps/zebra-cicd/pkg/log"
 )
 
 // DeployPreflight 是「选一个应用 + 一个环境」之后解析出来的发布参数。
