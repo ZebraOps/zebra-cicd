@@ -230,11 +230,55 @@ func CreateK8SClusterHandler(c *gin.Context, svc *service.K8SService) {
 		types.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	if msg := validateNewCluster(&req); msg != "" {
+		types.Error(c, http.StatusBadRequest, msg)
+		return
+	}
 	if err := svc.CreateCluster(&req); err != nil {
+		if isDuplicateKey(err) {
+			types.Error(c, http.StatusConflict, "集群名称已存在："+req.Name)
+			return
+		}
 		types.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	types.Success(c, req)
+}
+
+// validateNewCluster 校验「新建集群」的最小必要信息，返回空串表示通过。
+//
+// 为什么要有这道闸：请求体是 `{}` 时 gin 绑定不报错，会原样落库，
+// 列表里就多出一行名称为空、API Server 为空、凭据「未配置」的僵尸记录
+// （`name` 是 not null，空串照样过约束）。这条记录既连不上也删不干净，
+// 权限冒烟脚本 POST `{}` 时代进去的就是它。
+func validateNewCluster(req *model.K8SCluster) string {
+	req.Name = strings.TrimSpace(req.Name)
+	req.ApiServer = strings.TrimSpace(req.ApiServer)
+	if req.Name == "" {
+		return "集群名称不能为空"
+	}
+	if len([]rune(req.Name)) > 100 {
+		return "集群名称不能超过 100 个字符"
+	}
+	if req.ApiServer == "" {
+		return "API Server 地址不能为空"
+	}
+	if !strings.HasPrefix(req.ApiServer, "http://") && !strings.HasPrefix(req.ApiServer, "https://") {
+		return "API Server 必须以 http:// 或 https:// 开头"
+	}
+	if strings.TrimSpace(req.Namespace) == "" {
+		req.Namespace = "default"
+	}
+	return ""
+}
+
+// isDuplicateKey 判断是不是唯一索引冲突（集群名重复）
+func isDuplicateKey(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "duplicate key") || strings.Contains(s, "UNIQUE constraint") || strings.Contains(s, "Error 1062")
 }
 
 // ConnectK8SClusterHandler 连接K8s集群
