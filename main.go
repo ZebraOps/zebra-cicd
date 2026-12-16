@@ -19,6 +19,7 @@ import (
 	"github.com/ZebraOps/zebra-cicd/internal/worker"
 	"github.com/ZebraOps/zebra-cicd/pkg/log"
 	"github.com/ZebraOps/zebra-cicd/pkg/middleware"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	nacosClient "github.com/ZebraOps/zebra-cicd/pkg/nacos"
 	"github.com/ZebraOps/zebra-cicd/pkg/queue"
 	"github.com/gin-gonic/gin"
@@ -245,11 +246,15 @@ func main() {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	// CORS 由上游 ZebraGateway 统一处理，本服务不再单独设置以避免响应头重复
+	r.Use(middleware.Metrics())
 	r.Use(middleware.RequestLogger(log.L()))
 
 	// API routes
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+
 	api.RegisterDeployRoutes(r, deploySvc)
-	api.RegisterDeployOperationRoutes(r, deploySvc)
+	api.RegisterDeployOperationRoutes(r, deploySvc)
+
 	api.RegisterNotifyRoutes(r)
 	api.RegisterReleaseDiffRoutes(r, deploySvc)
 	api.RegisterApprovalRoutes(r, deploySvc)
