@@ -64,6 +64,40 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 
 | 失败处理 | 状态落 FAILED 并写明原因；可选自动回滚到上一个成功版本 |
 | 重试 | **不自动重试**（`asynq.MaxRetry(0)`）：重跑会重复构建、状态在 BUILDING/FAILED 间来回翻、还会重复触发自动回滚 |
 
+### 生产发布：审批闸门
+
+`environments.type = prod` 的发布不会直接进队列，而是落到 `PENDING_APPROVAL` 并生成一条
+`deploy_approvals`（默认 30 分钟有效，`cicd.approval.timeout_minutes` 可调）。
+
+- **不能自己批自己**：发起人（`requested_by`）调批准被拦，返回 400
+- **审批期间不入队**：避免占资源，也避免和「同应用同环境互斥」叠加把环境锁死
+- **超时真的改状态**：sweeper 每分钟落成 `CANCELLED`（不是只在前端标「已过期」——
+  状态不改就会一直卡在互斥列表里，整个环境发不出去）
+- 拒绝 / 超时都写明原因；接口：`GET /api/approvals`、`POST /api/deploys/:id/approve|reject`
+- 列表页对 `PENDING_APPROVAL` 行内给「批准/拒绝」
+
+### 发布前快照与内容级差异
+
+`apply` **之前**把渲染出的整份 YAML 存进 `deploy_release_snapshots`（失败任务也有），
+`GET /api/deploys/:id/diff` 对比**上一次成功发布**的快照，按 `kind|namespace|name`
+给出新增/修改/删除 + 前后全文。
+
+和 `changes`（apply 后从集群读回的实际结果）的区别：后者回答「集群里变成了什么」，
+快照差异回答「我们本来要部署什么」——模板少传一个变量、HPA 阈值被顺手改，
+只有后者看得出来。基线只取「成功过的那次」：失败任务渲染出来的东西可能没落到集群。
+
+### 发布结果通知（飞书）
+
+任务到终态（成功 / 失败 / 取消）后推一条到飞书群自定义机器人，失败带原因。
+配置在平台配置中心 `通知` 组：`cicd.notify.feishu_webhook`（空 = 不推）、
+`cicd.notify.on_finish`、`cicd.notify.feishu_secret`（机器人开了「签名校验」时填）。
+
+- 签名算法：`hmac_sha256(key = timestamp + "
+" + secret, msg = "")`，base64
+- **飞书签名错/关键词不匹配返回 HTTP 200 + `code:19021`** —— 只看状态码会把「没发出去」当成功
+- 「平台治理 → 平台配置 → 通知」有 **发送测试消息** 按钮（`POST /api/notify/test`），
+  会绕过 30 秒配置缓存，保存密钥后立刻测就能读到新值
+
 ### 健康检查的判定条件
 
 默认只探一个 Pod、只认 2xx。三种条件都可配，留空即保持默认：
