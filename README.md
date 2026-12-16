@@ -455,6 +455,17 @@ kubectl get secret $SECRET_NAME -o jsonpath='{.data.token}' | base64 -d
 kubectl create token zebra-sa --duration=87600h
 ```
 
+## 📈 可观测性（Prometheus 指标）
+
+`GET /metrics` 暴露 Prometheus 文本格式指标（只绑 127.0.0.1，由内网监控栈抓取）。
+
+- `zebra_cicd_http_requests_total{method,route,status}` / `zebra_cicd_http_request_duration_seconds` —— route 是路由模板
+- `zebra_cicd_deploy_tasks_total{status,env_id}` —— 发布任务终态数（发布是异步的，失败率只能从这里算）
+- `zebra_cicd_deploy_task_duration_seconds{status}`
+
+**写操作错误码**：`record not found` → 404、唯一索引冲突（重名）→ 409、外键违约/非法参数 → 400，
+其余才是 500。调用方犯的错不能记到平台头上——网关 5xx 比例和 SLO 燃烧告警都看这个数。
+
 ## 🤝 贡献指南
 
 欢迎提交 Pull Request，请确保：
