@@ -105,7 +105,7 @@ func ListClustersHandler(c *gin.Context, svc *service.K8SService) {
 	// 调用服务层获取分页数据
 	clusters, total, err := svc.ListClustersWithConditions(conditions, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -181,7 +181,7 @@ func UpdateClusterHandler(c *gin.Context, svc *service.K8SService) {
 	existingCluster.Enabled = req.Enabled
 
 	if err := svc.UpdateCluster(existingCluster); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, maskClusterCredential(existingCluster))
@@ -207,7 +207,7 @@ func DeleteClusterHandler(c *gin.Context, svc *service.K8SService) {
 	}
 
 	if err := svc.DeleteCluster(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "cluster deleted successfully"})
@@ -239,7 +239,7 @@ func CreateK8SClusterHandler(c *gin.Context, svc *service.K8SService) {
 			types.Error(c, http.StatusConflict, "集群名称已存在："+req.Name)
 			return
 		}
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, req)
@@ -300,7 +300,7 @@ func ConnectK8SClusterHandler(c *gin.Context, svc *service.K8SService) {
 	}
 
 	if err := svc.TestConnection(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "connection successful"})
@@ -332,7 +332,7 @@ func ListPodsHandler(c *gin.Context, svc *service.K8SService) {
 
 	pods, err := svc.ListPods(uint(id), namespace, c.Query("abnormal") == "true")
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, pods)
@@ -389,7 +389,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListNamespaces(uint(id))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -440,7 +440,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				audit(c, service.ActionConfigMapUpdate, "configmap", c.Param("name"), detail, result, uint(id), 0, ns)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, ch)
@@ -477,7 +477,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				audit(c, service.ActionSecretUpdate, "secret", c.Param("name"), detail, result, uint(id), 0, ns)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, ch)
@@ -492,7 +492,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListHPAs(uint(id), c.Query("namespace"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -556,7 +556,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				audit(c, service.ActionWorkloadScale, c.Param("kind"), c.Param("name"), detail, result, uint(id), 0, ns)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, res)
@@ -571,7 +571,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				res, err := svc.GetWorkloadResources(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, res)
@@ -611,7 +611,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				audit(c, service.ActionWorkloadResources, c.Param("kind"), c.Param("name"), detail, result, uint(id), 0, ns)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, res)
@@ -626,7 +626,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				ov, err := svc.GetClusterOverview(uint(id))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, ov)
@@ -641,7 +641,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListCronJobs(uint(id), c.Query("namespace"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -670,7 +670,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				if err := svc.SetCronJobSuspend(uint(id), ns, c.Param("name"), req.Suspend); err != nil {
 					audit(c, service.ActionCronJobSuspend, "cronjob", c.Param("name"), err.Error(), "failed", uint(id), 0, ns)
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				action := "恢复调度"
@@ -698,7 +698,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				job, err := svc.TriggerCronJob(uint(id), ns, c.Param("name"))
 				if err != nil {
 					audit(c, service.ActionCronJobTrigger, "cronjob", c.Param("name"), err.Error(), "failed", uint(id), 0, ns)
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				audit(c, service.ActionCronJobTrigger, "cronjob", c.Param("name"), "手动触发，Job="+job, "success", uint(id), 0, ns)
@@ -715,7 +715,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				tail, _ := strconv.Atoi(c.DefaultQuery("tail", "300"))
 				text, err := svc.GetJobLogs(uint(id), c.Query("namespace"), c.Param("job"), tail)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, gin.H{"log": text})
@@ -731,7 +731,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 				list, err := svc.ListJobs(uint(id), c.Query("namespace"), c.Query("cronjob"), c.Query("status"), limit)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -747,7 +747,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				rows, err := svc.ListObjectVersions(uint(id), "configmap", c.Query("namespace"),
 					c.Param("name"), 0)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, rows)
@@ -771,7 +771,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				audit(c, service.ActionConfigMapUpdate, "configmap", "version:"+c.Param("vid"),
 					"回滚到历史版本", result, uint(id), 0, c.Query("namespace"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, ch)
@@ -786,7 +786,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				rows, err := svc.ListObjectVersions(uint(id), "secret", c.Query("namespace"),
 					c.Param("name"), 0)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, rows)
@@ -810,7 +810,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				audit(c, service.ActionSecretUpdate, "secret", "version:"+c.Param("vid"),
 					"回滚到历史版本", result, uint(id), 0, c.Query("namespace"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, ch)
@@ -825,7 +825,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListConfigMaps(uint(id), c.Query("namespace"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -838,7 +838,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				d, err := svc.GetConfigMap(uint(id), c.Query("namespace"), c.Param("name"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, d)
@@ -853,7 +853,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListSecrets(uint(id), c.Query("namespace"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -866,7 +866,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				d, err := svc.GetSecret(uint(id), c.Query("namespace"), c.Param("name"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, d)
@@ -881,7 +881,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListPVCs(uint(id), c.Query("namespace"), c.Query("status"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -896,7 +896,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListNodes(uint(id))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -913,7 +913,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				workload := strings.TrimSpace(c.Query("workload"))
 				list, err := svc.ListEvents(uint(id), c.Query("namespace"), workload, c.Query("type"), limit)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -947,7 +947,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				if c.Query("page") == "" && c.Query("keyword") == "" && c.Query("status") == "" {
 					list, err := svc.ListWorkloads(uint(id), c.Query("namespace"))
 					if err != nil {
-						types.Error(c, http.StatusInternalServerError, err.Error())
+						writeErr(c, err)
 						return
 					}
 					types.Success(c, list)
@@ -958,7 +958,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				rows, total, stats, err := svc.ListWorkloadsFiltered(
 					uint(id), c.Query("namespace"), c.Query("keyword"), c.Query("status"), c.Query("sort"), page, size)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, gin.H{"total": total, "records": rows, "stats": stats})
@@ -989,7 +989,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				res, err := svc.ExecPod(uint(id), c.Query("namespace"), c.Param("pod"), req.Container, req.Command)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, res)
@@ -1010,7 +1010,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				audit(c, service.ActionWorkloadRestart, "workload", c.Param("kind")+"/"+c.Param("name"),
 					"重启工作负载 "+c.Query("namespace")+"/"+c.Param("name"), result, uint(id), 0, c.Query("namespace"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, map[string]interface{}{"message": msg})
@@ -1024,7 +1024,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				ctx, err := svc.BuildDiagnosisContext(uint(id), c.Query("namespace"), c.Query("workload"), c.Query("kind"), c.Query("pod"))
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, ctx)
@@ -1038,7 +1038,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				}
 				list, err := svc.ListPodEvents(uint(id), c.Query("namespace"), c.Param("pod"), 0)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, list)
@@ -1057,7 +1057,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				now := time.Now().Unix()
 				text, err := svc.PodLogs(uint(id), c.Query("namespace"), c.Param("pod"), c.Query("container"), tail, previous, since)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.Success(c, map[string]interface{}{"content": text, "previous": previous, "since": now})
@@ -1073,7 +1073,7 @@ func RegisterK8SRoutes(r *gin.Engine, svc *service.K8SService) {
 				size, _ := strconv.Atoi(c.DefaultQuery("size", "10"))
 				list, total, err := svc.ListWorkloadPods(uint(id), c.Query("namespace"), c.Param("kind"), c.Param("name"), c.Query("keyword"), c.Query("abnormal") == "true", page, size)
 				if err != nil {
-					types.Error(c, http.StatusInternalServerError, err.Error())
+					writeErr(c, err)
 					return
 				}
 				types.PageSuccess(c, total, list)
@@ -1138,7 +1138,7 @@ func DeletePodHandler(c *gin.Context, svc *service.K8SService) {
 	}
 	audit(c, service.ActionPodDelete, "pod", name, detail, result, uint(id), 0, namespace)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, res)
@@ -1252,7 +1252,7 @@ func RestartDeploymentHandler(c *gin.Context, svc *service.K8SService) {
 
 	stamp, err := svc.RestartDeployment(uint(id), namespace, name)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, map[string]interface{}{
@@ -1276,7 +1276,7 @@ func GetDeploymentHandler(c *gin.Context, svc *service.K8SService) {
 
 	d, err := svc.GetDeployment(uint(id), namespace, name)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, d)

@@ -105,7 +105,7 @@ func createDeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 			types.Error(c, http.StatusConflict, err.Error())
 			return
 		}
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -172,7 +172,7 @@ func getBatchHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	tasks, err := svc.ListBatch(c.Param("batchID"))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	if len(tasks) == 0 {
@@ -301,14 +301,14 @@ func listDeployTasksHandler(c *gin.Context, svc *service.DeployService) {
 	if restrict {
 		ids, err := svc.AppIDsByRepos(repoIDs)
 		if err != nil {
-			types.Error(c, http.StatusInternalServerError, err.Error())
+			writeErr(c, err)
 			return
 		}
 		allowedAppIDs = ids
 	}
 	tasks, total, err := svc.ListTasksScoped(c.Query("status"), uint(projectID), uint(envID), page, size, restrict, allowedAppIDs)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	if tasks == nil {
@@ -338,7 +338,7 @@ func getDeployTaskEventsHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	events, err := svc.GetTaskEvents(uint(id))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	if events == nil {
@@ -373,7 +373,7 @@ func redeployTaskHandler(c *gin.Context, svc *service.DeployService) {
 			Action: "redeploy", TaskID: uint(id), Operator: currentUserName(c),
 			Status: "failed", Message: err.Error(),
 		})
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	svc.RecordOperation(service.DeployOperation{
@@ -758,7 +758,7 @@ func RegisterDeployStatsRoutes(r *gin.Engine, svc *service.DeployStatService) {
 			}
 			st, err := svc.Stats(days, operator)
 			if err != nil {
-				types.Error(c, http.StatusInternalServerError, err.Error())
+				writeErr(c, err)
 				return
 			}
 			types.Success(c, st)
@@ -767,7 +767,7 @@ func RegisterDeployStatsRoutes(r *gin.Engine, svc *service.DeployStatService) {
 			days, _ := strconv.Atoi(c.DefaultQuery("days", "7"))
 			list, err := svc.ByOperator(days)
 			if err != nil {
-				types.Error(c, http.StatusInternalServerError, err.Error())
+				writeErr(c, err)
 				return
 			}
 			types.Success(c, list)
@@ -783,7 +783,7 @@ func listDeployOperationsHandler(c *gin.Context, svc *service.DeployService) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
 	list, err := svc.ListOperations(c.Query("action"), c.Query("operator"), limit)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, list)
@@ -798,7 +798,7 @@ func listDeployOperationsByTaskHandler(c *gin.Context, svc *service.DeployServic
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
 	list, err := svc.ListOperationsByTask(uint(taskID), limit)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, list)
@@ -813,7 +813,7 @@ func listDeployOperationsByBatchHandler(c *gin.Context, svc *service.DeployServi
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
 	list, err := svc.ListOperationsByBatch(batchID, limit)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, list)
@@ -884,7 +884,7 @@ func RegisterReleaseDiffRoutes(r *gin.Engine, svc *service.DeployService) {
 func ListApprovalsHandler(c *gin.Context, svc *service.DeployService) {
 	list, err := svc.ListApprovals(c.Query("status"))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"approvals": list, "count": len(list)})
@@ -899,7 +899,7 @@ func GetApprovalHandler(c *gin.Context, svc *service.DeployService) {
 	}
 	appr, err := svc.GetApproval(uint(id))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, appr)

@@ -37,7 +37,7 @@ func CreateDeploymentTemplateHandler(c *gin.Context, svc *service.DeploymentTemp
 	req.Creator = currentUserName(c)
 	req.Updater = req.Creator
 	if err := svc.CreateDeploymentTemplate(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, req)
@@ -91,7 +91,7 @@ func ListDeploymentTemplatesHandler(c *gin.Context, svc *service.DeploymentTempl
 	// 调用服务层获取分页数据
 	templates, total, err := svc.ListDeploymentTemplatesWithConditions(conditions, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -208,7 +208,7 @@ func UpdateDeploymentTemplateHandler(c *gin.Context, svc *service.DeploymentTemp
 	}
 
 	if err := svc.UpdateDeploymentTemplate(c, existingTemplate, changeReason); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, existingTemplate)
@@ -234,7 +234,7 @@ func DeleteDeploymentTemplateHandler(c *gin.Context, svc *service.DeploymentTemp
 	}
 
 	if err := svc.DeleteDeploymentTemplate(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "deployment template deleted successfully"})
@@ -268,7 +268,7 @@ func AssociateRepoWithDeployTemplateHandler(c *gin.Context, svc *service.Deploym
 	}
 
 	if err := svc.AddRepoToTemplate(uint(templateID), uint(repoID)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -303,7 +303,7 @@ func DisassociateRepoWithDeploymentTemplateHandler(c *gin.Context, svc *service.
 	}
 
 	if err := svc.RemoveRepoFromTemplate(uint(templateID), uint(repoID)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -330,7 +330,7 @@ func GetReposByTemplateHandler(c *gin.Context, svc *service.DeploymentTemplateSe
 
 	repos, err := svc.GetReposByTemplateID(uint(templateID))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -358,7 +358,7 @@ func GetDeploymentTemplateHistoryHandler(c *gin.Context, svc *service.Deployment
 
 	history, err := svc.GetDeploymentTemplateHistory(uint(templateID))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, history)

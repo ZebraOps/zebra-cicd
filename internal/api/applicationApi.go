@@ -35,7 +35,7 @@ func CreateApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 	}
 	application, err := svc.CreateApplication(&req)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -63,7 +63,7 @@ func ListApplicationsHandler(c *gin.Context, svc *service.ApplicationService) {
 		// 而它并没有仓库上下文。原来这里直接 400，导致下拉框永远是空的。
 		applications, err := svc.ListAllApplications()
 		if err != nil {
-			types.Error(c, http.StatusInternalServerError, err.Error())
+			writeErr(c, err)
 			return
 		}
 		applications = filterAppsInScope(c, applications)
@@ -87,7 +87,7 @@ func ListApplicationsHandler(c *gin.Context, svc *service.ApplicationService) {
 	}
 	applications, err := svc.ListApplicationsByRepoID(uint(repoID))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -160,7 +160,7 @@ func UpdateApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 
 	application, err := svc.UpdateApplication(uint(id), &req)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -191,7 +191,7 @@ func DeleteApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 		return
 	}
 	if err := svc.DeleteApplication(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -218,7 +218,7 @@ func CreateApplicationDeploymentHandler(c *gin.Context, svc *service.Application
 
 	deployment, err := svc.CreateApplicationDeployment(&req, currentUserName(c))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -254,7 +254,7 @@ func ListApplicationDeploymentsHandler(c *gin.Context, svc *service.ApplicationS
 	}
 	deployments, err := svc.ListDeploymentsByApplicationID(uint(appID))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -322,7 +322,7 @@ func UpdateApplicationDeploymentHandler(c *gin.Context, svc *service.Application
 
 	deployment, err := svc.UpdateApplicationDeployment(uint(id), &req, currentUserName(c))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -403,7 +403,7 @@ func DeleteApplicationDeploymentHandler(c *gin.Context, svc *service.Application
 	}
 
 	if err := svc.DeleteApplicationDeployment(uint(id), currentUserName(c)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -435,7 +435,7 @@ func ListDeploymentsByEnvironmentHandler(c *gin.Context, svc *service.Applicatio
 
 	deployments, err := svc.ListDeploymentsByEnvironmentID(uint(envID))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 

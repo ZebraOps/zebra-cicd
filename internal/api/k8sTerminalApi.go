@@ -114,7 +114,7 @@ func DownloadHandler(c *gin.Context, svc *service.K8SService) {
 	}
 	data, name, err := svc.DownloadTar(uint(id), c.Query("namespace"), c.Param("pod"), c.Query("container"), c.Query("path"))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	c.Header("Content-Disposition", "attachment; filename=\""+name+"\"")
@@ -141,12 +141,12 @@ func UploadHandler(c *gin.Context, svc *service.K8SService) {
 	}
 	tarBytes, err := service.TarSingleFile(header.Filename, content)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	msg, err := svc.UploadTar(uint(id), c.Query("namespace"), c.Param("pod"), c.Query("container"), c.DefaultQuery("dir", "/tmp"), tarBytes)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, map[string]interface{}{"message": msg, "filename": header.Filename, "size": len(content)})

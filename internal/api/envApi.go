@@ -28,7 +28,7 @@ func CreateEnvHandler(c *gin.Context, svc *service.EnvService) {
 		return
 	}
 	if err := svc.CreateEnv(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, req)
@@ -79,7 +79,7 @@ func ListEnvsHandler(c *gin.Context, svc *service.EnvService) {
 	// 调用服务层获取分页数据
 	envs, total, err := svc.ListEnvsWithConditions(conditions, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -165,7 +165,7 @@ func UpdateEnvHandler(c *gin.Context, svc *service.EnvService) {
 	}
 
 	if err := svc.UpdateEnv(existingEnv); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, existingEnv)
@@ -191,7 +191,7 @@ func DeleteEnvHandler(c *gin.Context, svc *service.EnvService) {
 	}
 
 	if err := svc.DeleteEnv(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "environment deleted successfully"})

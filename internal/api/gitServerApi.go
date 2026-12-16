@@ -14,7 +14,7 @@ import (
 func listGitServersHandler(c *gin.Context, svc *service.GitServerService) {
 	items, err := svc.List(c.Query("keyword"))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"records": items, "total": len(items)})
@@ -59,7 +59,7 @@ func deleteGitServerHandler(c *gin.Context, svc *service.GitServerService) {
 		return
 	}
 	if err := svc.Delete(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "deleted"})

@@ -33,7 +33,7 @@ func CreateBuildTemplateHandler(c *gin.Context, svc *service.BuildTemplateServic
 	req.Creator = currentUserName(c)
 	req.Updater = req.Creator
 	if err := svc.CreateTemplate(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, req)
@@ -102,7 +102,7 @@ func ListBuildTemplatesHandler(c *gin.Context, svc *service.BuildTemplateService
 	// 调用服务层获取数据
 	templates, total, err := svc.ListTemplates(name, language, creator, updater, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -165,7 +165,7 @@ func UpdateBuildTemplateHandler(c *gin.Context, svc *service.BuildTemplateServic
 	existingTemplate.UpdatedAt = timeutil.Now()
 
 	if err := svc.UpdateTemplate(existingTemplate); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, existingTemplate)
@@ -191,7 +191,7 @@ func DeleteBuildTemplateHandler(c *gin.Context, svc *service.BuildTemplateServic
 	}
 
 	if err := svc.DeleteTemplate(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "template deleted successfully"})
@@ -235,7 +235,7 @@ func GetTemplateHistoryHandler(c *gin.Context, svc *service.BuildTemplateService
 	// 调用服务层获取分页数据
 	history, total, err := svc.GetTemplateHistoryPaginated(uint(id), page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -272,7 +272,7 @@ func AssociateRepoWithTemplateHandler(c *gin.Context, svc *service.BuildTemplate
 	}
 
 	if err := svc.AddRepoToTemplate(uint(templateID), uint(repoID)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -307,7 +307,7 @@ func DisassociateRepoWithTemplateHandler(c *gin.Context, svc *service.BuildTempl
 	}
 
 	if err := svc.RemoveRepoFromTemplate(uint(templateID), uint(repoID)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 

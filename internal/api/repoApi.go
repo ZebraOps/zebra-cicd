@@ -29,7 +29,7 @@ func CreateRepoHandler(c *gin.Context, svc *service.RepoService) {
 		return
 	}
 	if err := svc.CreateRepo(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, req)
@@ -115,7 +115,7 @@ func ListReposHandler(c *gin.Context, svc *service.RepoService) {
 	// 调用服务层获取分页数据
 	repos, total, err := svc.ListReposWithConditions(conditions, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -231,7 +231,7 @@ func UpdateRepoHandler(c *gin.Context, svc *service.RepoService) {
 	existingRepo.DeploymentParamTemplateID = req.DeploymentParamTemplateID
 
 	if err := svc.UpdateRepo(existingRepo); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, existingRepo)
@@ -257,7 +257,7 @@ func DeleteRepoHandler(c *gin.Context, svc *service.RepoService) {
 	}
 
 	if err := svc.DeleteRepo(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "repo deleted successfully"})
@@ -304,7 +304,7 @@ func GetRepoTemplatesHandler(c *gin.Context, templateSvc *service.BuildTemplateS
 
 	templates, err := templateSvc.GetTemplatesByRepoID(uint(id))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -329,7 +329,7 @@ func RegisterRepoRoutes(r *gin.Engine, svc *service.RepoService, templateSvc *se
 		g.GET("/departments", func(c *gin.Context) {
 			list, err := svc.DistinctDepartments()
 			if err != nil {
-				types.Error(c, http.StatusInternalServerError, err.Error())
+				writeErr(c, err)
 				return
 			}
 			types.Success(c, list)

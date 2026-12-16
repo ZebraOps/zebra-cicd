@@ -1,7 +1,6 @@
 package api
 
 import (
-	"net/http"
 	"strconv"
 	"time"
 
@@ -50,7 +49,7 @@ func RegisterAuditRoutes(r *gin.Engine, svc *service.AuditService) {
 				Since: since, Page: page, Size: size,
 			})
 			if err != nil {
-				types.Error(c, http.StatusInternalServerError, err.Error())
+				writeErr(c, err)
 				return
 			}
 			types.PageSuccess(c, total, list)

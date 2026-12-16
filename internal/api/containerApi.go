@@ -50,7 +50,7 @@ func ExecContainerHandler(c *gin.Context, svc *service.ServerService) {
 
 	result, err := svc.ExecContainer(uint(serverID), containerID, req.Command)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 

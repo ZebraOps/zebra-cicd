@@ -18,7 +18,7 @@ func CreateLanguageHandler(c *gin.Context, svc *service.LanguageService) {
 		return
 	}
 	if err := svc.CreateLanguage(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, req)
@@ -51,7 +51,7 @@ func ListLanguagesHandler(c *gin.Context, svc *service.LanguageService) {
 
 	langs, total, err := svc.ListLanguagesWithConditions(conditions, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -116,7 +116,7 @@ func UpdateLanguageHandler(c *gin.Context, svc *service.LanguageService) {
 	}
 
 	if err := svc.UpdateLanguage(existing); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, existing)
@@ -132,7 +132,7 @@ func DeleteLanguageHandler(c *gin.Context, svc *service.LanguageService) {
 	}
 
 	if err := svc.DeleteLanguage(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "language deleted successfully"})

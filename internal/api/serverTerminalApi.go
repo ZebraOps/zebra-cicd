@@ -86,7 +86,7 @@ func ContainerLogsHandler(c *gin.Context, svc *service.ServerService) {
 	now := time.Now().Unix()
 	text, err := svc.ContainerLogs(uint(id), c.Param("cid"), tail, since)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, map[string]interface{}{"content": text, "since": now})
@@ -110,7 +110,7 @@ func NodeDownloadHandler(c *gin.Context, svc *service.ServerService) {
 	audit(c, service.ActionNodeDownload, "node", strconv.Itoa(id),
 		"下载 "+c.Query("path"), result, 0, uint(id), "")
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	c.Header("Content-Disposition", "attachment; filename=\""+name+"\"")
@@ -139,12 +139,12 @@ func NodeUploadHandler(c *gin.Context, svc *service.ServerService) {
 	}
 	tarBytes, err := service.TarSingleFile(header.Filename, content)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	msg, err := svc.UploadPath(uint(id), c.DefaultQuery("dir", "/tmp"), c.Query("container"), tarBytes)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, map[string]interface{}{"message": msg, "filename": header.Filename, "size": len(content)})

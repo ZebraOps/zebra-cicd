@@ -38,7 +38,7 @@ func CreateCloudProviderHandler(c *gin.Context, svc *service.CloudProviderServic
 		return
 	}
 	if err := svc.CreateCloudProvider(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, maskProviderCredential(&req))
@@ -89,7 +89,7 @@ func ListCloudProvidersHandler(c *gin.Context, svc *service.CloudProviderService
 	// 调用服务层获取分页数据
 	providers, total, err := svc.ListCloudProvidersWithConditions(conditions, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -190,7 +190,7 @@ func UpdateCloudProviderHandler(c *gin.Context, svc *service.CloudProviderServic
 	}
 
 	if err := svc.UpdateCloudProvider(existingProvider); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, maskProviderCredential(existingProvider))
@@ -216,7 +216,7 @@ func DeleteCloudProviderHandler(c *gin.Context, svc *service.CloudProviderServic
 	}
 
 	if err := svc.DeleteCloudProvider(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "cloud provider deleted successfully"})

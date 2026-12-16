@@ -37,7 +37,8 @@ func CreateImageRepositoryHandler(c *gin.Context, svc *service.ImageRepositorySe
 		return
 	}
 	if err := svc.CreateRepository(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		code, msg := classifyWriteError(err)
+		types.Error(c, code, msg)
 		return
 	}
 	types.Success(c, maskRepoCredential(&req))
@@ -111,7 +112,7 @@ func ListImageRepositoriesHandler(c *gin.Context, svc *service.ImageRepositorySe
 	// 调用服务层获取数据
 	repositories, total, err := svc.ListRepositories(conditions)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -155,7 +156,7 @@ func UpdateImageRepositoryHandler(c *gin.Context, svc *service.ImageRepositorySe
 		}
 	}
 	if err := svc.UpdateRepository(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, maskRepoCredential(&req))
@@ -180,7 +181,7 @@ func DeleteImageRepositoryHandler(c *gin.Context, svc *service.ImageRepositorySe
 		return
 	}
 	if err := svc.DeleteRepository(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "repository deleted successfully"})

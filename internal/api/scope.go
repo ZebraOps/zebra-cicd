@@ -86,7 +86,7 @@ func ensureBatchInScope(c *gin.Context, svc *service.DeployService, batchID stri
 	}
 	tasks, err := svc.ListBatch(batchID)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return false
 	}
 	if len(tasks) == 0 {
@@ -95,7 +95,7 @@ func ensureBatchInScope(c *gin.Context, svc *service.DeployService, batchID stri
 	}
 	appIDs, err := svc.AppIDsByRepos(repoIDs)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return false
 	}
 	for _, t := range tasks {

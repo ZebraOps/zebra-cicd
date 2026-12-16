@@ -103,7 +103,7 @@ func ListServersHandler(c *gin.Context, svc *service.ServerService) {
 	// 调用服务层获取分页数据
 	servers, total, err := svc.ListServersWithConditions(conditions, page, size)
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 
@@ -131,7 +131,7 @@ func CreateServerHandler(c *gin.Context, svc *service.ServerService) {
 		return
 	}
 	if err := svc.CreateServer(&req); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, maskServerCredential(&req))
@@ -199,7 +199,7 @@ func UpdateServerHandler(c *gin.Context, svc *service.ServerService) {
 	existingServer.IsActive = req.IsActive
 
 	if err := svc.UpdateServer(existingServer); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, maskServerCredential(existingServer))
@@ -225,7 +225,7 @@ func DeleteServerHandler(c *gin.Context, svc *service.ServerService) {
 	}
 
 	if err := svc.DeleteServer(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "server deleted successfully"})
@@ -250,7 +250,7 @@ func ConnectServerHandler(c *gin.Context, svc *service.ServerService) {
 	}
 
 	if err := svc.TestConnection(uint(id)); err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, gin.H{"message": "connection successful"})
@@ -276,7 +276,7 @@ func ListContainersHandler(c *gin.Context, svc *service.ServerService) {
 
 	containers, err := svc.ListContainers(uint(id))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, containers)
@@ -352,7 +352,7 @@ func HostMetricsHandler(c *gin.Context, svc *service.ServerService) {
 	}
 	m, err := svc.HostMetrics(uint(id))
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		writeErr(c, err)
 		return
 	}
 	types.Success(c, m)
@@ -377,7 +377,8 @@ func ContainerActionHandler(c *gin.Context, svc *service.ServerService) {
 	}
 	audit(c, service.ActionContainerAction, "container", c.Param("cid"), detail, result, 0, uint(id), "")
 	if err != nil {
-		types.Error(c, http.StatusInternalServerError, err.Error())
+		code, msg := classifyWriteError(err)
+		types.Error(c, code, msg)
 		return
 	}
 	types.Success(c, map[string]string{"output": out})

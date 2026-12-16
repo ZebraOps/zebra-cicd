@@ -20,7 +20,7 @@ func RegisterParamTemplateRoutes(r *gin.Engine, svc *service.ParamTemplateServic
 		g.GET("", func(c *gin.Context) {
 			list, err := svc.List(c.Query("kind"))
 			if err != nil {
-				types.Error(c, http.StatusInternalServerError, err.Error())
+				writeErr(c, err)
 				return
 			}
 			types.Success(c, gin.H{"records": list, "total": len(list)})
@@ -64,7 +64,7 @@ func RegisterParamTemplateRoutes(r *gin.Engine, svc *service.ParamTemplateServic
 			}
 			rows, err := svc.ListHistory(uint(id))
 			if err != nil {
-				types.Error(c, http.StatusInternalServerError, err.Error())
+				writeErr(c, err)
 				return
 			}
 			types.Success(c, rows)
