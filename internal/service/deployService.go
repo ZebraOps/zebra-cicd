@@ -1305,6 +1305,8 @@ func (s *DeployService) applyTaskStatus(taskID uint, from, status, message strin
 		go s.advanceBatchTask(taskID)
 		// 发布结果推飞书：人不会盯着页面等几分钟，失败要主动告知
 		go s.notifyTaskFinished(taskID)
+		// 业务指标：发布失败率告警只能从任务终态算（接口 200 不代表发成功）
+		go s.recordTaskMetrics(taskID, status)
 	}
 
 	// 同一事务里补一条时间线事件。事件写失败不影响主流程（状态已经推进了），
