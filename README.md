@@ -3,25 +3,26 @@
   <span>中文 | <a href="./README.en.md">English</a></span>
 </div>
 
-<!-- zebra-platform-map: 各仓库同一份，改一处要跟着改其余 9 个 -->
-> **ZebraOps 平台的一个服务。** 官网 <https://zops.org.cn> · 系统文档 <https://zops.org.cn/docs> · 一条命令起全套演示见 [ZebraDemo](https://github.com/ZebraOps/zebraops)
+<!-- zebra-platform-map: 各仓库同一份，改一处要跟着改其余 10 个 -->
+> **ZebraOps 平台仓库导航（11 个公开仓，Apache-2.0）。** 官网 <https://zops.org.cn> · 系统文档 <https://zops.org.cn/docs> · 一条命令起全套演示见 [zebraops](https://github.com/ZebraOps/zebraops)（源仓 [ZebraDemo](https://github.com/ZebraOps/zebra-demo)）
 
-| 服务 | 职责 | 端口 |
+| 仓库 / 服务 | 职责 | 端口 |
 | --- | --- | --- |
 | [ZebraGateway](https://github.com/ZebraOps/zebra-gateway) | 唯一入口：JWT 认证、动态路由、白名单、访问日志 | 4121 |
 | [ZebraRBAC](https://github.com/ZebraOps/zebra-rbac) | 用户 / 部门 / 角色 / 权限点 / 菜单树 | 4122 |
 | [**ZebraCICD**](https://github.com/ZebraOps/zebra-cicd) | 应用、构建、发布、K8s 集群与主机 | 4123 |
 | [ZebraRAG](https://github.com/ZebraOps/zebra-rag) | 知识库、切片、检索、评测 | 4124 |
-| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | 智能体、MCP 工具面、小马助手 | 4125 |
+| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | 智能体控制面、MCP 工具面、小马助手 | 4125 / 4126 |
 | [ZebraAlert](https://github.com/ZebraOps/zebra-alert) | 告警接入、归一、降噪、值班、事件 | 4127 |
 | [ZebraJob](https://github.com/ZebraOps/zebra-job) | 调度内核、多步编排、审批、重试 | 4128 |
-| [ZebraAdmin](https://github.com/ZebraOps/zebra-admin) | 控制台（React，唯一前端） | 4120 |
-| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | 官网（静态单页，双语） | 5173 |
-| [ZebraDemo](https://github.com/ZebraOps/zebraops) | 演示栈编排 + 项目总览 | 8080 |
+| [ZebraAdmin](https://github.com/ZebraOps/zebra-admin) | 管理控制台（React，唯一前端） | 4120 |
+| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | 对外官网与系统文档（静态多页，双语） | — |
+| [ZebraDemo](https://github.com/ZebraOps/zebra-demo) | 一键演示栈源仓（13 容器编排、种子、验收） | 8080 (demo) |
+| [zebraops](https://github.com/ZebraOps/zebraops) | 项目门面、架构与运维总文档、同步演示栈 | — |
 
 ## 📖 项目简介
 
-Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 1.25 + Gin 开发。它统一管理代码仓库、构建模板、镜像仓库、部署模板、环境及 Kubernetes 集群，通过 Jenkins 触发构建、Harbor 存储镜像、Kubernetes 执行部署，并将整个流程编排为异步任务队列（Redis + Asynq），同时提供 WebSocket 实时推送构建日志。
+Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 与基础设施执行中枢，基于 Go 1.25 + Gin 开发。它统一管理代码仓库、构建模板、镜像仓库、部署模板、环境、Kubernetes 集群及 Linux 主机，通过 Jenkins 触发构建、Harbor 存储镜像、Kubernetes 执行部署，并将整个流程编排为异步任务队列（Redis + Asynq）；构建日志通过 HTTP 轮询（`GET /api/deploys/:id/logs`）拉取，WebSocket 专用于 K8s Pod 与 Linux 主机的交互式终端。
 
 ## ✨ 功能特性
 
@@ -31,11 +32,11 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 
 - **应用 × 环境驱动**：发布参数由部署配置解析（模板/镜像/集群/命名空间），缺项直接阻断
 - **就绪即健康**：等 Deployment 真正就绪，再经 Pod proxy 探应用自身（状态码/响应体/请求头都可配）
 - **可回滚可取消**：记录版本与改动资源；可回滚到任意历史版本、可取消进行中任务
-- **批量发布**：同一环境多应用串行执行，失败即停或继续可配
+- **批量发布**：同一环境多应用串行执行，失败即停或继续可配，支持未完成项重排顺序（`reorder`）与从失败项继续重试（`retry`）
 - **可审计**：任务发起人、状态迁移、部署配置变更（含改动后快照）全部落库
 - **按 tag 下发 + digest 留痕**：部署用的是 `repo:tag`（人一眼看出是哪次构建），同时解析 manifest digest 写进任务记录与 Pod 模板注解（`zebraops.io/image-tag` / `image-digest` / `deployed-at` / `deploy-task`）。看版本用 tag，核对「声明态 = 运行态」用 digest——曾整体改成按 digest 下发，一致性最好但镜像串里看不出构建时间，权衡后改回 tag 下发
 - **代码仓库服务**：配置管理下统一管理 Git 站点（本地/云上），配完可测连通性
-- **WebSocket 日志**：实时推送 Jenkins 构建日志至前端
+- **构建日志与交互终端**：构建日志走 HTTP 拉取与前端轮询（`GET /api/deploys/:id/logs`）；WebSocket 专用于 K8s 容器终端与 Linux 主机 SSH 终端
 - **Nacos 配置中心**：可选集成 Nacos，动态下发数据库连接、Token 等敏感配置
 - **链路追踪**：集成 OpenZipkin，记录跨服务调用链路
 - **结构化日志**：Zap + Lumberjack，支持 JSON 格式日志及自动轮转
@@ -92,8 +93,7 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 管理服务，基于 Go 
 配置在平台配置中心 `通知` 组：`cicd.notify.feishu_webhook`（空 = 不推）、
 `cicd.notify.on_finish`、`cicd.notify.feishu_secret`（机器人开了「签名校验」时填）。
 
-- 签名算法：`hmac_sha256(key = timestamp + "
-" + secret, msg = "")`，base64
+- 签名算法：`hmac_sha256(key = timestamp + "\n" + secret, msg = "")`，base64
 - **飞书签名错/关键词不匹配返回 HTTP 200 + `code:19021`** —— 只看状态码会把「没发出去」当成功
 - 「平台治理 → 平台配置 → 通知」有 **发送测试消息** 按钮（`POST /api/notify/test`），
   会绕过 30 秒配置缓存，保存密钥后立刻测就能读到新值
@@ -145,11 +145,12 @@ StatefulSet  default/zebra-demo-cache    已应用
 状态机：
 
 ```text
-PENDING   -> BUILDING | FAILED | CANCELLED
-BUILDING  -> PUSHING  | FAILED | CANCELLED
-PUSHING   -> DEPLOYING| FAILED | BUILDING | CANCELLED
-DEPLOYING -> SUCCESS  | FAILED | BUILDING | CANCELLED
-FAILED    -> BUILDING
+PENDING          -> BUILDING | FAILED | CANCELLED
+PENDING_APPROVAL -> PENDING (批准入队) | CANCELLED (拒绝或超时自动过期)
+BUILDING         -> PUSHING  | FAILED | CANCELLED
+PUSHING          -> DEPLOYING| FAILED | BUILDING | CANCELLED
+DEPLOYING        -> SUCCESS  | FAILED | BUILDING | CANCELLED
+FAILED           -> BUILDING
 SUCCESS / CANCELLED -> 终态
 ```
 
@@ -301,10 +302,11 @@ SUCCESS / CANCELLED -> 终态
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/servers/:id/terminal` | WebSocket，Go `x/crypto/ssh` → sshd，必须先 `RequestPty` 否则 `Shell()` 失败 |
-| `GET /api/servers/:id/containers/:cid/logs` | `since` 秒级增量（前端按最大重叠行去重） |
-| `GET /api/servers/:id/containers/:cid/terminal` | `docker exec -it` 进容器 |
-| `GET/POST .../download`、`.../upload` | 节点与容器内文件传输（容器走 `docker exec` 打 tar） |
+| `GET /api/linux-machines/:id/terminal` | WebSocket，Go `x/crypto/ssh` → sshd，必须先 `RequestPty` 否则 `Shell()` 失败 |
+| `GET /api/linux-machines/:id/containers/:cid/logs` | `since` 秒级增量（前端按最大重叠行去重） |
+| `GET /api/linux-machines/:id/containers/:cid/terminal` | `docker exec -it` 进容器 |
+| `GET/POST /api/linux-machines/:id/download`、`.../upload` | 节点与容器内文件传输（容器走 `docker exec` 打 tar） |
+| `POST /api/linux-machines/batch-command` | 多主机批量执行命令 |
 
 **为什么 60 秒会断**：转发器 `socket.create_connection(timeout=)` 的 timeout 会留在 socket 上，
 长连接必须 `settimeout(None)`；nginx 侧 `proxy_read_timeout`/`proxy_send_timeout` 要覆盖空闲时间（现为 3600s）。
@@ -333,7 +335,7 @@ SUCCESS / CANCELLED -> 终态
 2. **人工审批**：审批单进 `agent_approval`，人批准后才执行。
 3. **Verify + 回滚**：执行后回查真实状态，`rollback_rules.yaml` 白名单字段支持撤回。
 
-写操作验证规则共 **92 条**：strong 38（断言具体值）/ medium 13（用返回 id 回查）/ weak 41（只证明接口通）；3 个明确不可验证（`cicd_servers.exec`、`cicd_k8s.connect`、`cicd_linux_machines.connect`，需要目标机上才看得到结果）。
+全平台 144 个非只读写操作中，生成器基线验证规则共 **126 条**：**strong 47**（断言具体字段值）/ **medium 13**（用返回 `id` 回查）/ **weak 66**（只证明接口返回 2xx）；另有 **18 个明确标为不可验证**（如 `cicd_servers.exec`、`cicd_k8s_cluster.connect`、`cicd_linux_machines.connect` 等，结果只存在于目标机或一次性通道上），未覆盖 **0**（运行时叠加手写与自动规则合并去重后共 **131 条**有效规则）。
 
 ---
 
@@ -528,12 +530,13 @@ kubectl create token zebra-sa --duration=87600h
 
 ## ⚠️ 已知限制
 
-- **3 个写操作不可验证**（exec / connect 类），只能靠人看。
-- **41 条 weak 验证**：只证明「接口通了」，没证明「结果对了」。
+- **18 个写操作明确不可验证**（`exec` / `connect` / 一次性触发类），结果只在目标机或外部系统，需人工确认。
+- **生成器基线 126 条验证规则中仍有 66 条 weak 验证**（`strong 47 / medium 13`）：只证明「接口返回 2xx」，仍在向具体字段断言收敛。
 - **Jenkins 集成强依赖网络可达**，超时/凭据错误都表现为笼统的 500。
-- **同应用同环境的发布已互斥**（应用层预检查 + 部分唯一索引），但**不同应用同时改同一份 ConfigMap 仍会互相覆盖**。
-- **批次不能中途调整顺序**：建好顺序固定，只能取消整批重发；也还不能「从失败那条重试」。
-- **健康检查的请求头只能写静态值**：不支持引用集群 Secret，带鉴权的探针需要把 token 明文写进应用配置。
+- **同应用同环境的发布已互斥**（应用层预检查 + 部分唯一索引），但**不同应用同时改同一份共享 ConfigMap 仍会互相覆盖**。
+- **批次仅对未完成项支持重排**：`POST /api/deploys/batch/:batchID/reorder` 只调整等待/未成功任务的顺序，已成功任务固定在队首。
+- **健康检查的请求头只能写静态值**：不支持引用集群 Secret，带鉴权的探针需要把 token 写进应用配置。
+- **多副本选主未实现**：僵死任务回收与批次补放 ticker 默认按单实例运行假设设计。
 
 ---
 
@@ -541,36 +544,35 @@ kubectl create token zebra-sa --duration=87600h
 
 本仓库**不含任何真实凭据**：
 
-- `.env` / `deploy/local/stack.env` 已从版本库移除并加入 `.gitignore`，只保留 `.env.example` / `stack.env.example` 模板。
-- 配置文件（`config/configs.yaml`）中的 `DatabaseURL`、`JWTSecret`、`JenkinsPass`、`GitLabToken`、`redis.password` 等字段已清空，一律由环境变量注入。
-- 需要本地运行时：`cp .env.example .env` 后填自己的值。
+- 配置文件（`config/configs.yaml`）中的 `DatabaseURL`、`JWTSecret`、`JenkinsPass`、`GitLabToken`、`redis.password` 等敏感字段已清空，统一通过 `ZEBRA_` 前缀环境变量（或平台部署目录 `deploy/.env`）注入。
+- 落库的外部凭据列（K8s Token/CA、Git Token、镜像仓库口令、SSH 密码/私钥）在配置了 `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` 时由 GORM Hook 自动做 `AES-256-GCM` 字段级加密。
 
 | 变量 | 用途 |
 |---|---|
-| `SECRET_KEY` / `ZEBRA_GW_APP_JWTSECRET` | JWT 签名密钥，RBAC 与 Gateway 必须一致 |
-| `PG_*` / `ZEBRA_APP_DATABASEURL` | PostgreSQL 连接 |
+| `ZEBRA_APP_DATABASEURL` | PostgreSQL 16 连接串（`zebra_cicd` 库） |
 | `ZEBRA_APP_JENKINSPASS`、`ZEBRA_APP_GITLABTOKEN` | 外部系统凭据 |
-
-> 历史提交里可能仍残留早期明文口令。仓库为私有，但**建议轮换** Jenkins / GitLab / PG 口令，并把轮换后的值只放在本地 `.env`。
+| `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` | 数据库凭据列加密密钥 |
+| `ZEBRA_INTERNAL_TOKEN` | 向控制面拉取 `platform_config` 热配置的内部令牌 |
 
 ## 🔗 相关仓库
 
-平台按仓库拆分，均托管在私有 GitLab（ZebraOps 组）：
+全平台共 11 个公开仓库，以 Apache-2.0 协议托管在 GitHub [`ZebraOps`](https://github.com/ZebraOps) 组织：
 
 | 仓库 | 角色 |
 |---|---|
-| [zebra-admin](https://github.com/ZebraOps/zebra-admin) | 前端控制台 |
-| [zebra-gateway](https://github.com/ZebraOps/zebra-gateway) | 网关（鉴权 + 反代） |
+| [zebraops](https://github.com/ZebraOps/zebraops) | 项目门面 + 平台总文档 + 同步演示栈 |
+| [zebra-demo](https://github.com/ZebraOps/zebra-demo) | 一键演示栈源仓（13 容器编排 / 种子 / 13 段验收） |
+| [zebra-admin](https://github.com/ZebraOps/zebra-admin) | 前端管理控制台 |
+| [zebra-gateway](https://github.com/ZebraOps/zebra-gateway) | API 网关（鉴权 + 反代） |
 | [zebra-rbac](https://github.com/ZebraOps/zebra-rbac) | 身份与权限中心 |
 | [zebra-cicd](https://github.com/ZebraOps/zebra-cicd) | 发布 / K8s 执行中枢（本仓库） |
 | [zebra-rag](https://github.com/ZebraOps/zebra-rag) | 知识库与检索 |
 | [zebra-agent](https://github.com/ZebraOps/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
 | [zebra-alert](https://github.com/ZebraOps/zebra-alert) | 告警接入与响应 |
 | [zebra-job](https://github.com/ZebraOps/zebra-job) | 调度与编排 |
-| [zebra-ops](https://github.com/ZebraOps/zebraops) | 项目门面 + 一键演示栈 |
-| [zebra-web](https://github.com/ZebraOps/zebra-web) | 官网 |
+| [zebra-web](https://github.com/ZebraOps/zebra-web) | 对外官网与系统文档 |
 
 ## 📚 文档
 
 - 平台架构、AI Native 设计、运维手册、路线图：`ZebraAgent/docs/`（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
-- 项目门面与一键演示栈：`../zebra-ops`
+- 项目门面与一键演示栈：`../zebraops`

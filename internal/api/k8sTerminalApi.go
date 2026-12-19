@@ -107,6 +107,9 @@ func TerminalHandler(c *gin.Context, svc *service.K8SService) {
 
 // DownloadHandler 下载容器内文件/目录（tar 流）
 func DownloadHandler(c *gin.Context, svc *service.K8SService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")
@@ -123,6 +126,9 @@ func DownloadHandler(c *gin.Context, svc *service.K8SService) {
 
 // UploadHandler 上传文件到容器（multipart，服务端打成 tar 解开）
 func UploadHandler(c *gin.Context, svc *service.K8SService) {
+	if !requireCap(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		types.Error(c, http.StatusBadRequest, "invalid id format")

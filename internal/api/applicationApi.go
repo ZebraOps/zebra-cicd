@@ -158,6 +158,21 @@ func UpdateApplicationHandler(c *gin.Context, svc *service.ApplicationService) {
 		return
 	}
 
+	// 项目级管控：若请求携带了新 RepoID 且变更了所属项目，新项目也必须在当前用户授权范围内
+	if req.RepoID > 0 {
+		if restrict, repoIDs := repoScope(c); restrict {
+			curApp, err := svc.GetApplicationByID(uint(id))
+			if err != nil {
+				types.Error(c, http.StatusNotFound, "application not found")
+				return
+			}
+			if req.RepoID != curApp.RepoID && !containsUint(repoIDs, req.RepoID) {
+				denyOutOfScope(c)
+				return
+			}
+		}
+	}
+
 	application, err := svc.UpdateApplication(uint(id), &req)
 	if err != nil {
 		writeErr(c, err)

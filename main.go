@@ -126,12 +126,6 @@ func main() {
 		zap.String("harborURL", cfg.HarborURL),
 	)
 
-	// 初始化日志系统
-	if err := log.InitWithConfig(cfg.Logging); err != nil {
-		log.S().Error("Failed to init logger")
-		os.Exit(1)
-	}
-
 	// Setup DB
 	dsn := cfg.DatabaseURL
 	if dsn == "" {
@@ -179,7 +173,7 @@ func main() {
 
 	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_task_per_env
 		ON deploy_tasks (project_id, env_id)
-		WHERE status IN ('PENDING','BUILDING','PUSHING','DEPLOYING')`).Error; err != nil {
+		WHERE status IN ('PENDING','PENDING_APPROVAL','BUILDING','PUSHING','DEPLOYING')`).Error; err != nil {
 		log.S().Warnf("创建进行中任务唯一索引失败（不影响启动，仅失去并发兜底）: %v", err)
 	}
 
@@ -208,13 +202,16 @@ func main() {
 	// 启动时先扫一遍，之后每 10 分钟扫一次。
 	go func() {
 		// 阈值走平台配置（平台设置 → 发布策略）；必须大于最长构建时间，否则会把正常慢任务误杀
-		staleTimeout := time.Duration(platformconfig.Int(platformconfig.Key.StaleTimeoutMin, 40)) * time.Minute
-		if n, err := deploySvc.ReclaimStaleTasks(staleTimeout); err == nil && n > 0 {
+		readStaleTimeout := func() time.Duration {
+			return time.Duration(platformconfig.Int(platformconfig.Key.StaleTimeoutMin, 40)) * time.Minute
+		}
+		if n, err := deploySvc.ReclaimStaleTasks(readStaleTimeout()); err == nil && n > 0 {
 			log.S().Infof("启动清理：%d 个僵死任务已置为失败", n)
 		}
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
+			staleTimeout := readStaleTimeout()
 			if _, err := deploySvc.ReclaimStaleTasks(staleTimeout); err != nil {
 				log.S().Errorf("僵死任务回收失败: %v", err)
 			}

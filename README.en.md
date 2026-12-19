@@ -5,25 +5,26 @@
 
 > Part of [ZebraOps](https://github.com/ZebraOps/zebraops) — the platform's release and Kubernetes execution hub.
 
-<!-- zebra-platform-map: identical in all 10 repos; change one, change them all -->
-> **One service of the ZebraOps platform.** Website <https://zops.org.cn> · Docs <https://zops.org.cn/docs> · One-command full demo: [ZebraDemo](https://github.com/ZebraOps/zebraops)
+<!-- zebra-platform-map: identical in all 11 repos; change one, change them all -->
+> **ZebraOps platform map (11 public repos, Apache-2.0).** Website <https://zops.org.cn> · Docs <https://zops.org.cn/docs> · One-command full demo: [zebraops](https://github.com/ZebraOps/zebraops) (source: [ZebraDemo](https://github.com/ZebraOps/zebra-demo))
 
-| Service | Responsibility | Port |
+| Repo / Service | Responsibility | Port |
 | --- | --- | --- |
 | [ZebraGateway](https://github.com/ZebraOps/zebra-gateway) | Single entry: JWT auth, dynamic routes, allowlist, access log | 4121 |
 | [ZebraRBAC](https://github.com/ZebraOps/zebra-rbac) | Users, departments, roles, permission points, menu tree | 4122 |
 | [**ZebraCICD**](https://github.com/ZebraOps/zebra-cicd) | Applications, builds, releases, K8s clusters and hosts | 4123 |
 | [ZebraRAG](https://github.com/ZebraOps/zebra-rag) | Knowledge base, chunking, retrieval, evaluation | 4124 |
-| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | Agent, MCP tool surface, XiaoMa assistant | 4125 |
+| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | Agent control plane, MCP tool surface, XiaoMa assistant | 4125 / 4126 |
 | [ZebraAlert](https://github.com/ZebraOps/zebra-alert) | Alert ingest, normalize, noise control, on-call, incidents | 4127 |
 | [ZebraJob](https://github.com/ZebraOps/zebra-job) | Scheduler kernel, multi-step orchestration, approvals, retries | 4128 |
 | [ZebraAdmin](https://github.com/ZebraOps/zebra-admin) | Web console (React, the only frontend) | 4120 |
-| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | Website (static single page, bilingual) | 5173 |
-| [ZebraDemo](https://github.com/ZebraOps/zebraops) | Demo stack orchestration + project overview | 8080 |
+| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | Public website & system docs (static multi-page, bilingual) | — |
+| [ZebraDemo](https://github.com/ZebraOps/zebra-demo) | One-command demo stack source (13 containers, seed, acceptance) | 8080 (demo) |
+| [zebraops](https://github.com/ZebraOps/zebraops) | Project front door, operations & governance docs, synced demo stack | — |
 
 ## 📖 Project Introduction
 
-Zebra-CICD is the CI/CD management service of the ZebraOps cloud-native operations platform, built with Go 1.25 + Gin. It provides unified management of code repositories, build templates, image registries, deployment templates, environments, and Kubernetes clusters. The full pipeline — GitLab code fetch → Jenkins build trigger → Harbor image push → Kubernetes rolling deploy — is orchestrated as an async task queue (Redis + Asynq), with real-time build log streaming via WebSocket.
+Zebra-CICD is the CI/CD and Kubernetes execution service of the ZebraOps cloud-native operations platform, built with Go 1.25 + Gin. It provides unified management of code repositories, build templates, image registries, deployment templates, environments, Kubernetes clusters, and Linux hosts. The full pipeline — GitLab code fetch → Jenkins build trigger → Harbor image push → Kubernetes rolling deploy — is orchestrated as an async task queue (Redis + Asynq), with HTTP build-log polling (`GET /api/deploys/:id/logs`) and WebSocket interactive terminals for K8s Pods and Linux hosts.
 
 ## ✨ Key Features
 
@@ -316,8 +317,7 @@ one thing", and every write goes through three gates:
 3. **Verify + rollback** — after execution the real state is read back, and whitelisted fields can be
    reverted.
 
-`exec` / `connect` style operations (remote shell, cluster connectivity checks) cannot be verified from the
-service side — those stay a human judgement.
+Across all 144 non-read-only platform actions, the generator baseline defines **126 verification rules** (**strong 47 / medium 13 / weak 66**) plus **18 explicitly unverifiable actions** (0 uncovered; 131 effective rules at runtime after merging handwritten and generated rule files). `exec` / `connect` style operations (remote shell, cluster connectivity checks) fall in those 18 unverifiable actions — their output lives on the target host and stays a human judgement.
 
 ## 🌳 Directory Structure
 
@@ -527,8 +527,7 @@ Please file issues at [Issues](https://github.com/ZebraOps/zebra-cicd/issues).
 - **Health-check headers can only be static values** — referencing a cluster Secret is not supported, so
   authenticated probes need the token written into the application config in plaintext.
 - **Workload metrics require metrics-server** — without it the console shows `null` (not 0), by design.
-- **Batch ordering is fixed once created** — it can be reordered through
-  `POST /api/deploys/batch/:batchID/reorder`, but only for tasks that have not succeeded.
+- **Succeeded batch tasks stay pinned** — pending or failed tasks in a batch can be reordered via `POST /api/deploys/batch/:batchID/reorder` and retried via `POST /api/deploys/batch/:batchID/retry`, while already-succeeded tasks remain fixed at the head of the batch.
 
 ## 📄 License
 
@@ -552,30 +551,24 @@ This project is licensed under the Apache License 2.0 — see [LICENSE](./LICENS
 
 This repository contains **no real credentials**:
 
-- `.env` / `deploy/local/stack.env` stay out of version control (only `.env.example` /
-  `stack.env.example` templates exist).
-- `config/configs.yaml` carries empty `DatabaseURL`, `JWTSecret`, `JenkinsPass`, `GitLabToken`,
-  `redis.password` fields; everything is injected through environment variables.
-- For local runs: `cp .env.example .env` and fill in your own values.
+- `config/configs.yaml` carries empty `DatabaseURL`, `JWTSecret`, `JenkinsPass`, `GitLabToken`, and `redis.password` fields; sensitive values are injected via `ZEBRA_` environment variables (or `deploy/.env` in the compose stack).
+- Stored external credentials (K8s tokens/CAs, Git tokens, registry passwords, SSH keys) are AES-256-GCM encrypted at rest via GORM hooks when `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` is set.
 
 | Variable | Purpose |
 |---|---|
-| `SECRET_KEY` / `ZEBRA_GW_APP_JWTSECRET` | JWT signing key — must match RBAC and the gateway |
-| `PG_*` / `ZEBRA_APP_DATABASEURL` | PostgreSQL connection |
+| `ZEBRA_APP_DATABASEURL` | PostgreSQL 16 connection (`zebra_cicd` database) |
 | `ZEBRA_APP_JENKINSPASS`, `ZEBRA_APP_GITLABTOKEN` | External system credentials |
 | `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` | Credential field encryption key (see above) |
 | `ZEBRA_INTERNAL_TOKEN` | Read platform config from the control plane |
 
-> Early commits may still contain plaintext passwords. The repository is private, but **rotating** the
-> Jenkins / GitLab / PostgreSQL credentials and keeping the new values only in your local `.env` is the
-> safer default.
-
 ## 🔗 Related repositories
 
-The platform is split by repository, all hosted in the private ZebraOps GitLab group:
+ZebraOps is open-sourced across 11 public repositories under the GitHub [`ZebraOps`](https://github.com/ZebraOps) organization (Apache-2.0):
 
 | Repository | Role |
 |---|---|
+| [zebraops](https://github.com/ZebraOps/zebraops) | Project front door, platform docs & synced demo stack |
+| [zebra-demo](https://github.com/ZebraOps/zebra-demo) | One-command demo stack source (13 containers / seed / 13-section acceptance) |
 | [zebra-admin](https://github.com/ZebraOps/zebra-admin) | Frontend console |
 | [zebra-gateway](https://github.com/ZebraOps/zebra-gateway) | Gateway (auth + reverse proxy) |
 | [zebra-rbac](https://github.com/ZebraOps/zebra-rbac) | Identity and permission centre |
@@ -584,10 +577,9 @@ The platform is split by repository, all hosted in the private ZebraOps GitLab g
 | [zebra-agent](https://github.com/ZebraOps/zebra-agent) | AI layer: MCP tool surface + assistant |
 | [zebra-alert](https://github.com/ZebraOps/zebra-alert) | Alert intake and response |
 | [zebra-job](https://github.com/ZebraOps/zebra-job) | Scheduler and orchestration |
-| [zebra-ops](https://github.com/ZebraOps/zebraops) | Project front door + one-command demo stack |
-| [zebra-web](https://github.com/ZebraOps/zebra-web) | Marketing site |
+| [zebra-web](https://github.com/ZebraOps/zebra-web) | Public website & system docs |
 
 ## 📚 Documentation
 
 - Platform architecture, AI-native design, operations manual, roadmap: `ZebraAgent/docs/` (ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP)
-- Project front door and one-command demo stack: `../zebra-ops`
+- Project front door and one-command demo stack: `../zebraops`
