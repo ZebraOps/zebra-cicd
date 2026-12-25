@@ -43,8 +43,7 @@ Zebra-CICD is the CI/CD and Kubernetes execution service of the ZebraOps cloud-n
 - **Platform-configurable**: batch size, stale-task timeout and approval window are read from platform config with a 30 s TTL
 - **Build logs over HTTP**: `GET /api/deploys/:id/logs` returns the Jenkins console log (a 404 with a reason when the build has not started yet) and the UI polls it. WebSocket is used where it is needed — interactive terminals and container attach — not for the log stream
 - **Nacos Config Center**: Optional integration with Nacos to dynamically deliver sensitive configs (DB URL, tokens, etc.)
-- **Distributed Tracing**: OpenZipkin integration for cross-service trace recording
-- **Structured Logging**: Zap + Lumberjack with JSON format and automatic log rotation
+- **Structured Logging & Metrics**: Zap + Lumberjack JSON log rotation and Prometheus release/HTTP metrics (`GET /metrics`)
 - **Field-level encryption**: K8s tokens, Git tokens, registry passwords and SSH passwords/keys are AES-256-GCM encrypted by GORM hooks before they reach PostgreSQL
 - **API Documentation**: Swagger UI at `/docs`
 
@@ -161,12 +160,26 @@ expire  → auto-rejected by the ticker (ExpireOverdueApprovals)
 Whether an environment is "production" is decided by `environments.type`, not by its name — names change,
 the type does not.
 
+### Pre-deploy snapshots & content-level diff
+
+**Before** `apply` runs, the full rendered YAML is saved into `deploy_release_snapshots` (even for tasks that subsequently fail). `GET /api/deploys/:id/diff` compares a task's rendered manifest against **the previous successful release** of the same application × environment, grouped by `kind|namespace|name` (added / modified / removed + full before/after text).
+
+How this differs from `changes` (which reads back live cluster objects *after* apply): `changes` answers *"what changed inside the cluster"*, whereas snapshot diff answers *"what we intended to deploy"* — catching missing template variables or an accidentally edited HPA threshold even when `apply` fails midway. Only successful releases serve as the diff baseline because a failed task's manifest may never have reached the cluster.
+
+### Release notifications (Feishu)
+
+When a task reaches a terminal state (`SUCCESS` / `FAILED` / `CANCELLED`), ZebraCICD can push a summary card (including failure reason) to a Feishu custom group bot. Configure under Platform Settings → `Notifications`: `cicd.notify.feishu_webhook` (empty = disabled), `cicd.notify.on_finish`, and `cicd.notify.feishu_secret` (when bot signature verification is enabled).
+
+- Signature algorithm: `base64(hmac_sha256(key = timestamp + "\n" + secret, msg = ""))`
+- **Feishu gotcha**: a bad signature or keyword mismatch returns **HTTP 200 with body `{"code": 19021, ...}`** — checking HTTP status alone would treat a silently dropped alert as delivered, so the notifier parses the JSON `code` field explicitly.
+- **Test button** (`POST /api/notify/test` in Platform Governance → Platform Settings → Notifications) bypasses the 30-second config cache so newly saved webhook/secret values can be verified immediately.
+
 ### Platform configuration (`platform_config`, 30 s hot reload)
 
 | Key | Default | Effect | Restart needed |
 |---|---|---|---|
 | `cicd.deploy.max_batch_size` | 20 | max applications per batch (over the limit → 400 with "split the batch") | no |
-| `cicd.task.stale_timeout_minutes` | 40 | tasks with no progress for this long are reclaimed as FAILED | **yes** (read once at ticker start) |
+| `cicd.task.stale_timeout_minutes` | 40 | tasks with no progress for this long are reclaimed as FAILED | no (re-read on each 10-minute tick) |
 | `cicd.approval.timeout_minutes` | 30 | production approval window | no |
 | `feature.deploy.auto_rollback_default` | false | default of "auto-rollback on failure" for **new** deployment configs | no |
 
@@ -286,22 +299,19 @@ with a hundred Pods therefore cannot have the broken one truncated away.
 | `GET`/`POST /api/linux-machines/:id/download` · `/upload` | files on the node or inside a container (container paths go through `docker exec` + tar) |
 | `POST /api/linux-machines/batch-command` | run one command across several hosts |
 
-Why sessions used to die at 60 s: the forwarder passes `timeout` to `socket.create_connection`, and that
-timeout stays on the socket — long-lived connections must `settimeout(None)`. On the nginx side
-`proxy_read_timeout` / `proxy_send_timeout` must cover idle time (currently 3600 s).
+> **WebSocket idle timeout note**: configure edge Nginx or reverse proxies with sufficiently long WebSocket idle timeouts (e.g. `proxy_read_timeout 3600s;` and `proxy_send_timeout 3600s;`), otherwise idle terminal sessions disconnect at the default 60-second proxy timeout.
 
 ## 🛠️ Technology Stack
 
 | Category             | Component                                           |
 | -------------------- | --------------------------------------------------- |
 | Backend Framework    | Go 1.25 + Gin                                       |
-| Database             | PostgreSQL + GORM v2                                |
+| Database             | PostgreSQL 16 + GORM v2                             |
 | Task Queue           | Redis + Asynq (hibiken/asynq)                       |
 | Configuration        | Viper (YAML + env vars) + Nacos (optional)          |
-| Logging              | Zap + Lumberjack                                    |
+| Logging & Metrics    | Zap + Lumberjack, Prometheus `client_golang`        |
 | External Integrations| GitLab API, Jenkins API, Harbor API, Kubernetes SDK |
 | Real-time            | WebSocket (gorilla/websocket)                       |
-| Tracing              | OpenZipkin (openzipkin/zipkin-go)                   |
 | API Documentation    | Swaggo + Swagger UI                                 |
 
 ## 🧭 Where ZebraCICD Sits in ZebraOps
@@ -323,10 +333,12 @@ Across all 144 non-read-only platform actions, the generator baseline defines **
 
 ```text
 ZebraCICD/
+├── cmd/
+│   └── migrate-creds/    # One-off CLI migrating plaintext credentials to enc:v1: ciphertext
 ├── config/               # Configuration loading (Viper)
 │   ├── config.go         #   Config struct & env variable mapping
 │   └── configs.yaml      #   Local default configuration
-├── docs/                 # Swagger docs (generated by swag init)
+├── docs/                 # Repo docs (configuration/errors/schema.md) + Swagger generated output
 ├── internal/
 │   ├── api/              # Gin route registration & request binding
 │   ├── core/             # External system clients (GitLab / Jenkins / Harbor / K8s)
@@ -340,13 +352,15 @@ ZebraCICD/
 │   │   ├── deploy_health.go       # rollout wait + fast fail
 │   │   ├── deploy_health_spec.go  # status/body/header assertions + Pod proxy request
 │   │   ├── deploy_changes.go      # YAML→JSON conversion + resource change diff
+│   │   ├── deploy_snapshots.go    # pre-apply rendered manifest snapshots & content diff
 │   │   ├── deploy_apply_extra.go  # dynamic-client apply (StatefulSet/CronJob/Ingress…)
 │   │   ├── deploy_preview.go      # dry-run preview before deploying
 │   │   ├── deploy_autorollback.go # three-condition auto-rollback decision
 │   │   ├── deploy_batch.go        # serial batch creation / release / resume after restart
 │   │   ├── deploy_batch_ops.go    # batch retry-from-seq and reorder
-│   │   ├── deploy_approvals.go    # production approval gate
+│   │   ├── deploy_approvals.go    # production approval gate & overdue sweeper
 │   │   ├── deploy_cancel.go       # cancel + version timeline
+│   │   ├── notifier.go            # Feishu webhook notification & HMAC-SHA256 signing
 │   │   ├── gitServer*.go          # git site registry, connectivity test, sync/import
 │   │   ├── k8sWorkload.go         # workload overview / pods / diagnose context
 │   │   └── deployment_history.go  # deployment config change audit
@@ -354,12 +368,14 @@ ZebraCICD/
 │   └── worker/           # Asynq Worker (async deploy task handler)
 ├── pkg/
 │   ├── log/              # Zap logger initialization wrapper
-│   ├── middleware/       # Request logging middleware
+│   ├── middleware/       # Request logging (requestLogger.go) & Prometheus metrics (metrics.go)
 │   ├── nacos/            # Nacos client & config loader
 │   ├── queue/            # Asynq Client / Server wrapper
 │   ├── ssh/              # SSH client (Linux host operations)
 │   └── timeutil/         # Time utilities (JSON serialization format)
-├── scripts/              # Utility scripts
+├── scripts/              # Utility scripts (run.sh)
+├── Dockerfile            # Container image build file
+├── start.sh              # Startup script exporting Nacos default env vars
 ├── main.go               # Service entry point
 ├── LICENSE               # Apache License 2.0
 ├── NOTICE                # Attribution notice
@@ -371,26 +387,30 @@ ZebraCICD/
 ### Prerequisites
 
 - Go 1.25+
-- PostgreSQL (tables are auto-migrated on startup)
-- Redis (task queue, default `localhost:6379`)
+- PostgreSQL 16 (tables are auto-migrated on startup)
+- Redis (task queue, default `127.0.0.1:6379`)
 
 ### Configuration
 
 All settings can be provided via `config/configs.yaml` or environment variables with the `ZEBRA_` prefix:
 
-| Config (YAML path)          | Environment Variable      | Description           | Default                       |
-| --------------------------- | ------------------------- | --------------------- | ----------------------------- |
-| `app.Port`                  | `ZEBRA_APP_PORT`          | Service port          | `4123`                        |
-| `app.DatabaseURL`           | `ZEBRA_APP_DATABASEURL`   | PostgreSQL DSN        | —                             |
-| `app.GitLabToken`           | `ZEBRA_APP_GITLABTOKEN`   | GitLab Private Token  | —                             |
-| `app.GitLabURL`             | `ZEBRA_APP_GITLABURL`     | GitLab base URL       | `https://gitlab.com`          |
-| `app.HarborURL`             | `ZEBRA_APP_HARBORURL`     | Harbor registry URL   | —                             |
-| `app.JenkinsURL`            | `ZEBRA_APP_JENKINSURL`    | Jenkins URL           | —                             |
-| `app.JenkinsUser`           | `ZEBRA_APP_JENKINSUSER`   | Jenkins username      | —                             |
-| `app.JenkinsPass`           | `ZEBRA_APP_JENKINSPASS`   | Jenkins password/token| —                             |
-| `redis.addr`                | `ZEBRA_REDIS_ADDR`        | Redis address         | —                             |
-| `redis.password`            | `ZEBRA_REDIS_PASSWORD`    | Redis password        | —                             |
-| `worker.concurrency`        | `ZEBRA_WORKER_CONCURRENCY`| Worker concurrency    | `3`                           |
+| Config (YAML path)          | Environment Variable       | Description                                              | Default (`config.go` / `configs.yaml`) |
+| --------------------------- | -------------------------- | -------------------------------------------------------- | -------------------------------------- |
+| `app.Port`                  | `ZEBRA_APP_PORT`           | Listen port (binds `0.0.0.0:<Port>`)                     | `4123`                                 |
+| `app.DatabaseURL`           | `ZEBRA_APP_DATABASEURL`    | PostgreSQL DSN (required)                                | —                                      |
+| `app.RBACURL`               | `ZEBRA_APP_RBACURL`        | ZebraRBAC URL for pre-flight auth checks on high-risk actions (terminal/upload/download/batch-command); **override to `http://127.0.0.1:4122` on bare-metal Linux** | `http://host.docker.internal:4122` |
+| `app.GitLabURL`             | `ZEBRA_APP_GITLABURL`      | Default GitLab base URL                                  | `https://gitlab.com` (`https://gitlab.example.com` in YAML) |
+| `app.GitLabToken`           | `ZEBRA_APP_GITLABTOKEN`    | GitLab Private Token                                     | —                                      |
+| `app.HarborURL`             | `ZEBRA_APP_HARBORURL`      | Harbor / image registry URL                              | `registry.cn-shanghai.aliyuncs.com`    |
+| `app.HarborUser`            | `ZEBRA_APP_HARBORUSER`     | Harbor username (leave empty for anonymous `registry:2`) | —                                      |
+| `app.HarborPassword`        | `ZEBRA_APP_HARBORPASSWORD` | Harbor password                                          | —                                      |
+| `app.JenkinsURL`            | `ZEBRA_APP_JENKINSURL`     | Jenkins URL                                              | `http://127.0.0.1:8080/` (in YAML)     |
+| `app.JenkinsUser`           | `ZEBRA_APP_JENKINSUSER`    | Jenkins username                                         | `jenkins` (in YAML)                    |
+| `app.JenkinsPass`           | `ZEBRA_APP_JENKINSPASS`    | Jenkins password / API token                             | —                                      |
+| `redis.addr`                | `ZEBRA_REDIS_ADDR`         | Redis address                                            | `127.0.0.1:6379`                       |
+| `redis.password`            | `ZEBRA_REDIS_PASSWORD`     | Redis password                                           | —                                      |
+| `redis.db`                  | `ZEBRA_REDIS_DB`           | Redis DB index                                           | `0`                                    |
+| `worker.concurrency`        | `ZEBRA_WORKER_CONCURRENCY` | Asynq Worker concurrency                                 | `3`                                    |
 
 ### Run
 
@@ -398,11 +418,11 @@ All settings can be provided via `config/configs.yaml` or environment variables 
 # 1. Download dependencies
 go mod tidy
 
-# 2. Edit config/configs.yaml with your DB, GitLab, Jenkins, Harbor details
-# 3. Start the service
+# 2. Edit config/configs.yaml or export env vars (e.g. ZEBRA_APP_DATABASEURL, and ZEBRA_APP_RBACURL=http://127.0.0.1:4122 on bare-metal Linux)
+# 3. Start standalone (skips Nacos unless ZEBRA_NACOS_SERVER_ADDR / NACOS_SERVER_ADDR is set)
 go run main.go
 
-# Or use the start script (auto-configures Nacos environment variables)
+# Or use start.sh (note: ./start.sh exports NACOS_SERVER_ADDR=localhost:8848 by default)
 ./start.sh
 ```
 
@@ -427,27 +447,27 @@ cloud secret key) are encrypted by GORM `BeforeSave` hooks. The key comes from:
 3. **neither set → plaintext mode**, with a warning in the log.
 
 `Init()` runs at startup. Values without the `enc:v1:` prefix are returned untouched, so an existing
-plaintext database keeps working and is re-encrypted row by row as records are rewritten.
+plaintext database keeps working and is re-encrypted row by row as records are rewritten (or in bulk via `go run ./cmd/migrate-creds`).
 
 ## 🔧 Nacos Config Center (Optional)
 
-When Nacos is configured, the service pulls sensitive configs (DB URL, GitLab token, etc.) from Nacos on startup, overriding local `configs.yaml`.
+When Nacos is configured, the service pulls sensitive configs (DB URL, GitLab token, etc.) from Nacos on startup, overriding local `configs.yaml` (`config.go` accepts both `ZEBRA_NACOS_*` and unprefixed `NACOS_*` variables):
 
 ```sh
-export NACOS_SERVER_ADDR="localhost:8848"
-export NACOS_NAMESPACE="zebra-dev"   # Leave empty to use public namespace
-export NACOS_USERNAME="nacos"
-export NACOS_PASSWORD="nacos"
-export NACOS_GROUP="DEFAULT_GROUP"
+export ZEBRA_NACOS_SERVER_ADDR="localhost:8848"   # or NACOS_SERVER_ADDR
+export ZEBRA_NACOS_NAMESPACE="zebra-dev"          # Leave empty to use public namespace
+export ZEBRA_NACOS_USERNAME="nacos"
+export ZEBRA_NACOS_PASSWORD="nacos"
+export ZEBRA_NACOS_GROUP="DEFAULT_GROUP"
 ```
 
-If `NACOS_SERVER_ADDR` is not set, Nacos integration is automatically skipped and the service uses local config only.
+When running `go run main.go` without `ZEBRA_NACOS_SERVER_ADDR` / `NACOS_SERVER_ADDR`, Nacos integration is automatically skipped. Note that `./start.sh` exports `NACOS_SERVER_ADDR="localhost:8848"` by default — run `go run main.go` directly if you do not run Nacos locally.
 
 ## ☸️ Kubernetes Cluster Integration
 
 Register a cluster's `apiServer`, `token`, and CA certificate via the API or frontend. The deploy service retrieves the client dynamically at deploy time.
 
-For initial cluster onboarding, create a dedicated ServiceAccount and obtain its token:
+For initial cluster onboarding, create a dedicated ServiceAccount and `ClusterRole` covering supported deploy kinds, workload scaling, Pod log/exec/proxy subresources, and metrics:
 
 ```yaml
 apiVersion: v1
@@ -462,11 +482,44 @@ metadata:
   name: zebra-cluster-role
 rules:
   - apiGroups: [""]
-    resources: ["nodes", "pods", "services", "namespaces", "configmaps", "secrets", "events", "jobs", "cronjobs"]
+    resources:
+      - nodes
+      - pods
+      - services
+      - namespaces
+      - configmaps
+      - secrets
+      - events
+      - persistentvolumeclaims
+      - serviceaccounts
     verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log", "pods/exec", "pods/proxy"]
+    verbs: ["create", "get", "list", "watch"]
   - apiGroups: ["apps"]
-    resources: ["deployments", "statefulsets", "daemonsets"]
+    resources:
+      - deployments
+      - statefulsets
+      - daemonsets
+      - replicasets
+      - deployments/scale
+      - statefulsets/scale
     verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods", "nodes"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -490,6 +543,16 @@ kubectl get secret $SECRET_NAME -o jsonpath='{.data.token}' | base64 -d
 # Kubernetes 1.24+
 kubectl create token zebra-sa --duration=87600h
 ```
+
+## 📈 Observability (Prometheus Metrics)
+
+`GET /metrics` exposes Prometheus text-format metrics. **Note: `ZebraCICD` listens on `0.0.0.0:4123` (not `127.0.0.1`), `/metrics` is not routed through `ZebraGateway`, and there is no authentication on `/metrics` in code** — keep port `4123` internal-only so only your internal monitoring stack can scrape it:
+
+- `zebra_cicd_http_requests_total{method,route,status}` / `zebra_cicd_http_request_duration_seconds{method,route}` — `route` is the Gin route template
+- `zebra_cicd_deploy_tasks_total{status,env_id}` — terminal deploy-task counter (since releases run asynchronously, release failure rates must be computed from this metric)
+- `zebra_cicd_deploy_task_duration_seconds{status}` — end-to-end deploy task duration
+
+**Write-endpoint error semantics**: `record not found` → `404`, unique-index conflict (duplicate name) → `409`, foreign-key violation / bad input → `400`, and only genuine server faults return `500` so caller errors never pollute 5xx SLO burn alerts.
 
 ## 🤝 Contribution Guidelines
 
@@ -536,10 +599,11 @@ This project is licensed under the Apache License 2.0 — see [LICENSE](./LICENS
 
 ## 🧪 Testing & Quality
 
-- **174 top-level `Test*` functions across 9 packages** (`internal/api`, `internal/core`, `internal/fieldcrypt`,
+- **175 top-level `Test*` functions across 50 test files and 9 packages** (`internal/api`, `internal/core`, `internal/fieldcrypt`,
   `internal/service`, `internal/types`, `internal/worker`, `pkg/middleware`, `pkg/nacos`, `pkg/timeutil`),
   plus table-driven subtests. Run with `go test ./...`; `go build ./...` must stay clean
   (`GOTMPDIR` occasionally needs to point at a local temp dir on Windows).
+- Write-action verification rules are guarded by `tests/test_verify_coverage.py` in [zebra-agent](https://github.com/ZebraOps/zebra-agent).
 - The release path has guards for the behaviour that is expensive to get wrong: state-machine transitions,
   rollout waiting and fast fail, health-check assertions, the three auto-rollback conditions, YAML→JSON type
   convergence, deployment history deliberately having no foreign key (otherwise a config can never be
@@ -551,13 +615,14 @@ This project is licensed under the Apache License 2.0 — see [LICENSE](./LICENS
 
 This repository contains **no real credentials**:
 
-- `config/configs.yaml` carries empty `DatabaseURL`, `JWTSecret`, `JenkinsPass`, `GitLabToken`, and `redis.password` fields; sensitive values are injected via `ZEBRA_` environment variables (or `deploy/.env` in the compose stack).
+- `config/configs.yaml` carries empty `DatabaseURL`, `JenkinsPass`, `GitLabToken`, and `redis.password` fields; sensitive values are injected via `ZEBRA_` environment variables (or a Compose `.env` file in containerized deployments).
 - Stored external credentials (K8s tokens/CAs, Git tokens, registry passwords, SSH keys) are AES-256-GCM encrypted at rest via GORM hooks when `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` is set.
 
 | Variable | Purpose |
 |---|---|
 | `ZEBRA_APP_DATABASEURL` | PostgreSQL 16 connection (`zebra_cicd` database) |
-| `ZEBRA_APP_JENKINSPASS`, `ZEBRA_APP_GITLABTOKEN` | External system credentials |
+| `ZEBRA_APP_RBACURL` | ZebraRBAC URL (default `http://host.docker.internal:4122`; set to `http://127.0.0.1:4122` on bare-metal Linux) |
+| `ZEBRA_APP_JENKINSPASS`, `ZEBRA_APP_GITLABTOKEN`, `ZEBRA_APP_HARBORUSER`, `ZEBRA_APP_HARBORPASSWORD` | External build & registry credentials |
 | `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` | Credential field encryption key (see above) |
 | `ZEBRA_INTERNAL_TOKEN` | Read platform config from the control plane |
 
@@ -581,5 +646,6 @@ ZebraOps is open-sourced across 11 public repositories under the GitHub [`ZebraO
 
 ## 📚 Documentation
 
-- Platform architecture, AI-native design, operations manual, roadmap: `ZebraAgent/docs/` (ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP)
-- Project front door and one-command demo stack: `../zebraops`
+- Repo reference docs: [docs/configuration.md](./docs/configuration.md), [docs/errors.md](./docs/errors.md), [docs/schema.md](./docs/schema.md)
+- Platform architecture, AI-native design, operations manual, roadmap: [ZebraAgent/docs](https://github.com/ZebraOps/zebra-agent/tree/main/docs) (ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP)
+- Project front door and one-command demo stack: [zebraops](https://github.com/ZebraOps/zebraops)

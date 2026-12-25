@@ -35,11 +35,11 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 与基础设施执行中�
 - **批量发布**：同一环境多应用串行执行，失败即停或继续可配，支持未完成项重排顺序（`reorder`）与从失败项继续重试（`retry`）
 - **可审计**：任务发起人、状态迁移、部署配置变更（含改动后快照）全部落库
 - **按 tag 下发 + digest 留痕**：部署用的是 `repo:tag`（人一眼看出是哪次构建），同时解析 manifest digest 写进任务记录与 Pod 模板注解（`zebraops.io/image-tag` / `image-digest` / `deployed-at` / `deploy-task`）。看版本用 tag，核对「声明态 = 运行态」用 digest——曾整体改成按 digest 下发，一致性最好但镜像串里看不出构建时间，权衡后改回 tag 下发
-- **代码仓库服务**：配置管理下统一管理 Git 站点（本地/云上），配完可测连通性
+- **代码仓库服务**：配置管理下统一管理 Git 站点（本地/云上），配完可测连通性并一键同步或按需导入仓库
 - **构建日志与交互终端**：构建日志走 HTTP 拉取与前端轮询（`GET /api/deploys/:id/logs`）；WebSocket 专用于 K8s 容器终端与 Linux 主机 SSH 终端
 - **Nacos 配置中心**：可选集成 Nacos，动态下发数据库连接、Token 等敏感配置
-- **链路追踪**：集成 OpenZipkin，记录跨服务调用链路
-- **结构化日志**：Zap + Lumberjack，支持 JSON 格式日志及自动轮转
+- **凭据字段级加密**：K8s Token/CA、Git Token、镜像仓库口令、SSH 密码/私钥在落库前经 GORM Hook 自动做 `AES-256-GCM` 加密
+- **结构化日志与指标**：Zap + Lumberjack JSON 日志轮转，以及 Prometheus 发布与 HTTP 指标（`GET /metrics`）
 - **接口文档**：Swagger UI，访问 `/docs`
 
 ## 🚀 发布能力（应用 × 环境驱动）
@@ -74,8 +74,8 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 与基础设施执行中�
 - **审批期间不入队**：避免占资源，也避免和「同应用同环境互斥」叠加把环境锁死
 - **超时真的改状态**：sweeper 每分钟落成 `CANCELLED`（不是只在前端标「已过期」——
   状态不改就会一直卡在互斥列表里，整个环境发不出去）
-- 拒绝 / 超时都写明原因；接口：`GET /api/approvals`、`POST /api/deploys/:id/approve|reject`
-- 列表页对 `PENDING_APPROVAL` 行内给「批准/拒绝」
+- 拒绝 / 超时都写明原因；接口：`GET /api/approvals`（待审批列表）、`GET /api/deploys/:id/approval`（单条任务审批详情与剩余有效期）、`POST /api/deploys/:id/approve` · `/reject`
+- 列表页对 `PENDING_APPROVAL` 行内给「批准/拒绝」；环境是否为生产由 `environments.type` 决定（而非环境名）
 
 ### 发布前快照与内容级差异
 
@@ -168,7 +168,7 @@ SUCCESS / CANCELLED -> 终态
 | `POST /api/deploys/batch` | 建批次（env + 应用列表 + 失败策略） |
 | `GET /api/deploys/batch/:batchID` | 批次详情与进度汇总 |
 | `POST /api/deploys/batch/:batchID/cancel` | 取消整批 |
-| `POST /api/deploys/batch/:batchID/retry` | 重试整批里失败的任务（成功的重跑，失败的重放） |
+| `POST /api/deploys/batch/:batchID/retry` | 重试批次中未成功的任务（支持 `{"from_seq": n}`；已成功的保持不动，仅将失败/取消的任务重新排队） |
 | `POST /api/deploys/batch/:batchID/reorder` | 调整批次内队列顺序（只在未开始/等待中生效，已成功的固定队首） |
 
 ### 审计
@@ -190,16 +190,17 @@ SUCCESS / CANCELLED -> 终态
 
 ### 平台配置（`platform_config`，30 秒热生效）
 
-发布侧的三个阈值不在配置文件里，统一在平台配置中心 `/settings` 改：
+发布侧的阈值与开关不在本地配置文件里，统一在平台配置中心 `/settings` 修改：
 
 | 配置项 | 默认 | 效果 | 需重启 |
 |---|---|---|---|
 | `cicd.deploy.max_batch_size` | 20 | 批量发布一次最多几个应用（超限 400 并提示拆批） | 否 |
-| `cicd.task.stale_timeout_minutes` | 40 | 多久没动静的任务判为僵死并回收 | **是** |
+| `cicd.task.stale_timeout_minutes` | 40 | 多久没动静的任务判为僵死并回收 | 否（每 10 分钟巡检时动态读取） |
+| `cicd.approval.timeout_minutes` | 30 | 生产发布审批单有效期（分钟） | 否 |
 | `feature.deploy.auto_rollback_default` | false | 新建部署配置时「失败自动回滚」的默认值 | 否 |
 
 读取实现：`internal/platformconfig/config.go`（30s TTL 缓存，任何异常回落默认值，不阻塞发布）。
-容器里读平台配置要走 `host.docker.internal:4125`，并且 `ZEBRA_INTERNAL_TOKEN` 必须在 `deploy/.env` 里
+容器里读平台配置默认走 `host.docker.internal:4125`，并且必须通过环境变量（或 Compose `.env`）注入 `ZEBRA_INTERNAL_TOKEN`
 ——**没注入时不会报错，只会永远用默认值**，这是排查「改了配置没生效」时第一个该看的地方。
 
 两条边界：
@@ -225,6 +226,19 @@ SUCCESS / CANCELLED -> 终态
 | 访问令牌 | **只写不读**：列表只返回 `has_token`，编辑时留空表示不修改 |
 | 跳过证书校验 | 自建站点自签证书时打开；云上不要开 |
 
+### 代码仓库管理接口一览
+
+| 接口 | 用途 |
+|---|---|
+| `GET` / `POST /api/git-servers` | 站点列表（访问令牌脱敏为 `has_token`）/ 新增站点 |
+| `PUT` / `DELETE /api/git-servers/:id` | 更新（令牌留空则保持不变）/ 删除站点 |
+| `POST /api/git-servers/test` | 用**表单当前填写的值**测试连通性（无需先保存） |
+| `POST /api/git-servers/:id/test` | 测试已保存站点的连通性，并把测试时间/结果/原因写回该行 |
+| `GET /api/git-servers/:id/projects?search=&page=&size=` | 分页浏览站点可见项目（服务端分页，带 `imported` 标记） |
+| `POST /api/git-servers/:id/import-repos` | 仅导入勾选的项目（`{project_ids}`） |
+| `POST /api/git-servers/:id/sync-repos` | 幂等同步当前令牌可见的全部非归档项目 |
+| `GET /api/git-servers/:id/project` · `/:id/refs` | 查询单个项目详情 · 拉取该项目分支或标签列表 |
+
 ### 连通性测试
 
 `POST /api/git-servers/:id/test` 用库里已保存的配置打一次各平台的「当前用户」接口，
@@ -238,7 +252,7 @@ SUCCESS / CANCELLED -> 终态
 | Gitea | `{api}/api/v1/user` + `Authorization: token` |
 
 失败原因会翻成人话：域名解析失败 / 连接被拒 / 请求超时（8s）/ TLS 证书校验失败（提示打开跳过校验）/ 401 认证失败。
-表单里还有一个「测试连接」，用**当前填的值**先测一次，不必先保存。
+表单里还有一个「测试连接」（`POST /api/git-servers/test`），用**当前填的值**先测一次，不必先保存。
 
 ### 同步项目到「项目列表」
 
@@ -273,7 +287,8 @@ SUCCESS / CANCELLED -> 终态
 | `GET /api/k8s/clusters/:id/namespaces` | 命名空间列表（前端搜索下拉用） |
 | `GET /api/k8s/clusters/:id/workloads` | 按 Deployment/StatefulSet/DaemonSet 汇总就绪副本、异常摘要、CPU/内存 |
 | `GET /api/k8s/clusters/:id/workloads/:kind/:name/pods` | Pod 列表，支持 `keyword`（Pod 名或 IP）**服务端过滤** + `page`/`size` 分页，返回 `{total, records}` |
-| `POST /api/k8s/clusters/:id/workloads/:kind/:name/restart` | 重启工作负载（`types.StrategicMergePatchType`） |
+| `POST /api/k8s/clusters/:id/workloads/:kind/:name/restart` · `/scale` | 重启工作负载（`types.StrategicMergePatchType`）· 扩缩容副本数 |
+| `GET` / `PUT /api/k8s/clusters/:id/workloads/:kind/:name/resources` | 查看 / 调整容器 CPU 与内存 requests & limits |
 
 指标来自 `metrics.k8s.io`，**采集不到时返回 null 而不是 0**——0% 会被误读成“服务空闲”。
 集群需装 metrics-server（kind 环境要打 `--kubelet-insecure-tls`）。
@@ -287,6 +302,7 @@ SUCCESS / CANCELLED -> 终态
 | `GET .../pods/:pod/terminal` | **WebSocket**，SPDY + TTY，优先 bash 退 sh，支持 resize |
 | `GET .../pods/:pod/download?path=` | 打 `application/x-tar`，目录也能打包 |
 | `POST .../pods/:pod/upload` | multipart，单文件上限 50MB |
+| `POST .../pods/:pod/exec` | 非交互式单次命令执行 |
 
 ### 诊断上下文包
 
@@ -308,21 +324,19 @@ SUCCESS / CANCELLED -> 终态
 | `GET/POST /api/linux-machines/:id/download`、`.../upload` | 节点与容器内文件传输（容器走 `docker exec` 打 tar） |
 | `POST /api/linux-machines/batch-command` | 多主机批量执行命令 |
 
-**为什么 60 秒会断**：转发器 `socket.create_connection(timeout=)` 的 timeout 会留在 socket 上，
-长连接必须 `settimeout(None)`；nginx 侧 `proxy_read_timeout`/`proxy_send_timeout` 要覆盖空闲时间（现为 3600s）。
+> **WebSocket 空闲超时提示**：边缘 Nginx 或反向代理需调大 WebSocket 空闲读写超时（如 `proxy_read_timeout 3600s;` / `proxy_send_timeout 3600s;`），否则默认 60 秒无输入时终端长连接会被代理层断开。
 
 ## 🛠️ 技术栈
 
 | 类别         | 组件                                          |
 | ------------ | --------------------------------------------- |
 | 后端框架     | Go 1.25 + Gin                                 |
-| 数据库       | PostgreSQL + GORM v2                          |
+| 数据库       | PostgreSQL 16 + GORM v2                       |
 | 任务队列     | Redis + Asynq（hibiken/asynq）                |
 | 配置管理     | Viper（YAML 文件 + 环境变量）+ Nacos（可选）  |
-| 日志         | Zap + Lumberjack                              |
+| 日志与指标   | Zap + Lumberjack、Prometheus `client_golang`  |
 | 外部集成     | GitLab API、Jenkins API、Harbor API、K8s SDK  |
 | 实时通信     | WebSocket（gorilla/websocket）                |
-| 链路追踪     | OpenZipkin（openzipkin/zipkin-go）            |
 | API 文档     | Swaggo + Swagger UI                           |
 
 ## 🧭 在 ZebraOps 中的位置
@@ -343,38 +357,51 @@ SUCCESS / CANCELLED -> 终态
 
 ```text
 ZebraCICD/
+├── cmd/
+│   └── migrate-creds/    # 存量明文凭据迁移为 enc:v1: 密文的命令行工具
 ├── config/               # 配置加载（Viper）
 │   ├── config.go         #   Config 结构体定义与环境变量映射
 │   └── configs.yaml      #   本地默认配置
-├── docs/                 # Swagger 文档（swag init 生成）
+├── docs/                 # 本地文档（configuration/errors/schema.md）与 Swagger 生成产物
 ├── internal/
 │   ├── api/              # Gin 路由注册 & 请求绑定
 │   ├── core/             # 外部系统客户端（GitLab / Jenkins / Harbor / K8s）
+│   ├── fieldcrypt/       # 凭据列字段级加密（AES-256-GCM）
 │   ├── handler/          # GORM 数据库 CRUD
-│   ├── model/            # 数据模型（GORM + JSON）
-│   ├── service/          # 业务编排（构建、部署、应用等）
-│   │   ├── deployService.go      # 主流水线：构建→推送→apply→就绪→健康检查
-│   │   ├── deployPreflight.go    # 应用×环境 → 发布参数解析与阻断项
-│   │   ├── deploy_health.go      # 就绪等待 + 快速失败
-│   │   ├── deploy_health_spec.go # 期望状态码/响应体/请求头判定 + Pod proxy 请求
-│   │   ├── deploy_changes.go     # YAML→JSON 安全转换 + 资源改动对比
-│   │   ├── deploy_apply_extra.go # dynamic client apply（StatefulSet/CronJob/Ingress…）
-│   │   ├── deploy_preview.go     # 发布前 dry-run 预览
-│   │   ├── deploy_autorollback.go# 失败自动回滚的三条件判定
-│   │   ├── deploy_batch.go       # 批量发布：批次创建/串行推进/重启补放
-│   │   ├── deploy_cancel.go      # 取消任务 + 版本时间线
-│   │   └── deployment_history.go # 部署配置变更审计
+│   ├── model/            # 数据模型（GORM + JSON，含 credential_hooks.go）
+│   ├── platformconfig/   # 平台热配置客户端（30s TTL 缓存，异常回落默认值）
+│   ├── service/          # 业务编排（构建、部署、应用、集群与主机运维等）
+│   │   ├── deployService.go       # 主流水线：构建→推送→apply→就绪→健康检查
+│   │   ├── deployPreflight.go     # 应用×环境 → 发布参数解析与阻断项
+│   │   ├── deploy_health.go       # 就绪等待 + 快速失败
+│   │   ├── deploy_health_spec.go  # 期望状态码/响应体/请求头判定 + Pod proxy 请求
+│   │   ├── deploy_changes.go      # YAML→JSON 安全转换 + 资源改动对比
+│   │   ├── deploy_snapshots.go    # 发布前渲染快照持久化与内容级 diff
+│   │   ├── deploy_apply_extra.go  # dynamic client apply（StatefulSet/CronJob/Ingress…）
+│   │   ├── deploy_preview.go      # 发布前 dry-run 预览
+│   │   ├── deploy_autorollback.go # 失败自动回滚的三条件判定
+│   │   ├── deploy_batch.go        # 批量发布：批次创建/串行推进/重启补放
+│   │   ├── deploy_batch_ops.go    # 批量发布：从序号重试与未完成项重排
+│   │   ├── deploy_approvals.go    # 生产发布审批闸门与超时回收
+│   │   ├── deploy_cancel.go       # 取消任务 + 版本时间线
+│   │   ├── notifier.go            # 飞书自定义机器人结果通知与签名
+│   │   ├── gitServer*.go          # 代码仓库站点管理、连通性探测、同步与导入
+│   │   ├── k8sWorkload.go         # 工作负载总览、Pod 检索与诊断上下文包
+│   │   └── deployment_history.go  # 部署配置变更审计
 │   ├── types/            # 公共类型与统一响应结构
 │   └── worker/           # Asynq Worker（异步部署任务处理）
 ├── pkg/
 │   ├── log/              # Zap 日志初始化封装
-│   ├── middleware/       # 请求日志中间件
+│   ├── middleware/       # 请求日志（requestLogger.go）与 Prometheus 指标（metrics.go）中间件
 │   ├── nacos/            # Nacos 客户端 & 配置加载器
 │   ├── queue/            # Asynq Client / Server 封装
 │   ├── ssh/              # SSH 客户端（Linux 主机操作）
 │   └── timeutil/         # 时间工具（JSON 序列化格式）
-├── scripts/              # 辅助脚本
+├── scripts/              # 辅助脚本（run.sh）
+├── Dockerfile            # 容器镜像构建文件
+├── start.sh              # 带 Nacos 默认环境变量的启动脚本
 ├── main.go               # 服务入口
+├── LICENSE / NOTICE      # Apache-2.0 协议与署名
 └── go.mod
 ```
 
@@ -383,26 +410,30 @@ ZebraCICD/
 ### 前置依赖
 
 - Go 1.25+
-- PostgreSQL（服务运行时自动建表）
-- Redis（任务队列，默认 `localhost:6379`）
+- PostgreSQL 16（服务启动时自动建表迁移）
+- Redis（Asynq 任务队列，默认 `127.0.0.1:6379`）
 
 ### 配置
 
 所有配置均可通过 `config/configs.yaml` 或环境变量覆盖，环境变量前缀为 `ZEBRA_`：
 
-| 配置项（YAML 路径）         | 环境变量                  | 说明                 | 默认值                        |
-| --------------------------- | ------------------------- | -------------------- | ----------------------------- |
-| `app.Port`                  | `ZEBRA_APP_PORT`          | 服务端口             | `4123`                        |
-| `app.DatabaseURL`           | `ZEBRA_APP_DATABASEURL`   | PostgreSQL 连接串    | —                             |
-| `app.GitLabToken`           | `ZEBRA_APP_GITLABTOKEN`   | GitLab Private Token | —                             |
-| `app.GitLabURL`             | `ZEBRA_APP_GITLABURL`     | GitLab 地址          | `https://gitlab.com`          |
-| `app.HarborURL`             | `ZEBRA_APP_HARBORURL`     | Harbor 镜像仓库地址  | —                             |
-| `app.JenkinsURL`            | `ZEBRA_APP_JENKINSURL`    | Jenkins 地址         | —                             |
-| `app.JenkinsUser`           | `ZEBRA_APP_JENKINSUSER`   | Jenkins 用户名       | —                             |
-| `app.JenkinsPass`           | `ZEBRA_APP_JENKINSPASS`   | Jenkins 密码/Token   | —                             |
-| `redis.addr`                | `ZEBRA_REDIS_ADDR`        | Redis 地址           | —                             |
-| `redis.password`            | `ZEBRA_REDIS_PASSWORD`    | Redis 密码           | —                             |
-| `worker.concurrency`        | `ZEBRA_WORKER_CONCURRENCY`| Worker 并发数        | `3`                           |
+| 配置项（YAML 路径）         | 环境变量                   | 说明                                                     | 默认值（`config.go` / `configs.yaml`） |
+| --------------------------- | -------------------------- | -------------------------------------------------------- | -------------------------------------- |
+| `app.Port`                  | `ZEBRA_APP_PORT`           | 服务监听端口（绑定 `0.0.0.0:<Port>`）                    | `4123`                                 |
+| `app.DatabaseURL`           | `ZEBRA_APP_DATABASEURL`    | PostgreSQL 连接串（必填）                                | —                                      |
+| `app.RBACURL`               | `ZEBRA_APP_RBACURL`        | 高危动作（终端/上传下载/批量命令）事前校验调用的 RBAC 地址；**Linux 宿主机裸跑时请覆盖为 `http://127.0.0.1:4122`** | `http://host.docker.internal:4122` |
+| `app.GitLabURL`             | `ZEBRA_APP_GITLABURL`      | 默认 GitLab 地址                                         | `https://gitlab.com`（YAML 示例 `https://gitlab.example.com`） |
+| `app.GitLabToken`           | `ZEBRA_APP_GITLABTOKEN`    | GitLab Private Token                                     | —                                      |
+| `app.HarborURL`             | `ZEBRA_APP_HARBORURL`      | Harbor / 镜像仓库地址                                    | `registry.cn-shanghai.aliyuncs.com`    |
+| `app.HarborUser`            | `ZEBRA_APP_HARBORUSER`     | Harbor 用户名（匿名 `registry:2` 留空即可）              | —                                      |
+| `app.HarborPassword`        | `ZEBRA_APP_HARBORPASSWORD` | Harbor 密码                                              | —                                      |
+| `app.JenkinsURL`            | `ZEBRA_APP_JENKINSURL`     | Jenkins 地址                                             | `http://127.0.0.1:8080/`（YAML 默认）  |
+| `app.JenkinsUser`           | `ZEBRA_APP_JENKINSUSER`    | Jenkins 用户名                                           | `jenkins`（YAML 默认）                 |
+| `app.JenkinsPass`           | `ZEBRA_APP_JENKINSPASS`    | Jenkins 密码 / API Token                                 | —                                      |
+| `redis.addr`                | `ZEBRA_REDIS_ADDR`         | Redis 地址                                               | `127.0.0.1:6379`                       |
+| `redis.password`            | `ZEBRA_REDIS_PASSWORD`     | Redis 密码                                               | —                                      |
+| `redis.db`                  | `ZEBRA_REDIS_DB`           | Redis DB 编号                                            | `0`                                    |
+| `worker.concurrency`        | `ZEBRA_WORKER_CONCURRENCY` | Asynq Worker 并发数                                      | `3`                                    |
 
 ### 运行
 
@@ -410,11 +441,11 @@ ZebraCICD/
 # 1. 下载依赖
 go mod tidy
 
-# 2. 修改 config/configs.yaml 填入数据库、GitLab、Jenkins、Harbor 信息
-# 3. 启动服务
+# 2. 修改 config/configs.yaml 或导出环境变量（如 ZEBRA_APP_DATABASEURL、裸机下 ZEBRA_APP_RBACURL=http://127.0.0.1:4122）
+# 3. 直接启动服务（默认不连接 Nacos，仅使用本地 YAML 与环境变量）
 go run main.go
 
-# 或使用启动脚本（会自动配置 Nacos 相关环境变量）
+# 或使用启动脚本（注意：./start.sh 会默认导出 NACOS_SERVER_ADDR=localhost:8848 等 Nacos 变量）
 ./start.sh
 ```
 
@@ -429,25 +460,35 @@ go install github.com/swaggo/swag/cmd/swag@latest
 swag init -g main.go
 ```
 
+### 凭据列字段级加密密钥（`ZEBRA_FIELD_KEY`）
+
+落库的外部凭据列（K8s Token/CA/客户端证书与私钥、Git Token、镜像仓库口令、SSH 密码/私钥、云厂商 SecretKey）由 GORM `BeforeSave` Hook 自动做 `AES-256-GCM` 加密，密钥优先级如下：
+
+1. `ZEBRA_FIELD_KEY` —— 32 字节密钥（支持 hex 或 base64 编码，**推荐**）
+2. `ZEBRA_SECRET_KEY` —— 对该字符串取 SHA-256 派生 32 字节密钥
+3. **两者均未配置 → 明文模式**：启动时打印 `WARN` 日志，不阻断本地开发启动
+
+已加密的值带 `enc:v1:` 前缀；不带前缀的历史明文数据读取时原样透传，更新保存时逐行自动重加密（也可用 `go run ./cmd/migrate-creds` 批量迁移）。**注意**：`ZEBRA_FIELD_KEY` 一旦启用必须保持稳定，更换密钥会导致历史密文无法解密。
+
 ## 🔧 Nacos 配置中心（可选）
 
-配置 Nacos 后，服务启动时将从 Nacos 拉取数据库连接串、GitLab Token 等敏感配置，覆盖本地 `configs.yaml`。
+配置 Nacos 后，服务启动时将从 Nacos 拉取数据库连接串、GitLab Token 等敏感配置，覆盖本地 `configs.yaml`（`config.go` 同时兼容 `ZEBRA_NACOS_*` 与裸 `NACOS_*` 环境变量）：
 
 ```sh
-export NACOS_SERVER_ADDR="localhost:8848"
-export NACOS_NAMESPACE="zebra-dev"   # 留空则使用 public 命名空间
-export NACOS_USERNAME="nacos"
-export NACOS_PASSWORD="nacos"
-export NACOS_GROUP="DEFAULT_GROUP"
+export ZEBRA_NACOS_SERVER_ADDR="localhost:8848"   # 或 NACOS_SERVER_ADDR
+export ZEBRA_NACOS_NAMESPACE="zebra-dev"          # 留空则使用 public 命名空间
+export ZEBRA_NACOS_USERNAME="nacos"
+export ZEBRA_NACOS_PASSWORD="nacos"
+export ZEBRA_NACOS_GROUP="DEFAULT_GROUP"
 ```
 
-未设置 `NACOS_SERVER_ADDR` 时，Nacos 集成自动跳过，服务仅使用本地配置。
+直接执行 `go run main.go` 且未设置 `ZEBRA_NACOS_SERVER_ADDR` / `NACOS_SERVER_ADDR` 时，Nacos 集成自动跳过；注意 `./start.sh` 默认导出了 `localhost:8848`，无 Nacos 环境请直接运行 `go run main.go` 或编译后的二进制。
 
 ## ☸️ 对接 Kubernetes 集群
 
 通过前端或 API 将集群的 `apiServer`、`token`、`CA 证书` 录入系统，部署时自动获取客户端。
 
-首次接入集群，需创建专用 ServiceAccount 并获取 Token：
+首次接入集群，需创建专用 ServiceAccount 并授予覆盖部署资源、工作负载扩缩容、Pod 日志/终端/探针代理及指标采集的 `ClusterRole`：
 
 ```yaml
 apiVersion: v1
@@ -462,11 +503,44 @@ metadata:
   name: zebra-cluster-role
 rules:
   - apiGroups: [""]
-    resources: ["nodes", "pods", "services", "namespaces", "configmaps", "secrets", "events", "jobs", "cronjobs"]
+    resources:
+      - nodes
+      - pods
+      - services
+      - namespaces
+      - configmaps
+      - secrets
+      - events
+      - persistentvolumeclaims
+      - serviceaccounts
     verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log", "pods/exec", "pods/proxy"]
+    verbs: ["create", "get", "list", "watch"]
   - apiGroups: ["apps"]
-    resources: ["deployments", "statefulsets", "daemonsets"]
+    resources:
+      - deployments
+      - statefulsets
+      - daemonsets
+      - replicasets
+      - deployments/scale
+      - statefulsets/scale
     verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods", "nodes"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -493,11 +567,11 @@ kubectl create token zebra-sa --duration=87600h
 
 ## 📈 可观测性（Prometheus 指标）
 
-`GET /metrics` 暴露 Prometheus 文本格式指标（只绑 127.0.0.1，由内网监控栈抓取）。
+`GET /metrics` 暴露 Prometheus 文本格式指标。**注意：`ZebraCICD` 监听 `0.0.0.0:4123`（而非 `127.0.0.1`），`/metrics` 未经过 `ZebraGateway` 代理且代码内无鉴权**，部署时务必保持 `4123` 端口仅内网可达（不要直接暴露到公网），仅供内网监控栈抓取：
 
-- `zebra_cicd_http_requests_total{method,route,status}` / `zebra_cicd_http_request_duration_seconds` —— route 是路由模板
+- `zebra_cicd_http_requests_total{method,route,status}` / `zebra_cicd_http_request_duration_seconds{method,route}` —— `route` 为路由模板
 - `zebra_cicd_deploy_tasks_total{status,env_id}` —— 发布任务终态数（发布是异步的，失败率只能从这里算）
-- `zebra_cicd_deploy_task_duration_seconds{status}`
+- `zebra_cicd_deploy_task_duration_seconds{status}` —— 发布任务端到端耗时
 
 **写操作错误码**：`record not found` → 404、唯一索引冲突（重名）→ 409、外键违约/非法参数 → 400，
 其余才是 500。调用方犯的错不能记到平台头上——网关 5xx 比例和 SLO 燃烧告警都看这个数。
@@ -523,20 +597,23 @@ kubectl create token zebra-sa --duration=87600h
 
 ## 🧪 测试与质量现状
 
-- **Go 单元测试 174 个测试函数 / 9 个包**，`go test ./...` 全绿；`go build ./...` 必须通过（`GOTMPDIR` 指向本地临时目录，Windows 下偶发权限问题）。
+- **Go 单元测试 175 个测试函数 / 50 个测试文件 / 9 个包**，`go test ./...` 全绿；`go build ./...` 必须通过（`GOTMPDIR` 指向本地临时目录，Windows 下偶发权限问题）。
   发布链路的行为都有守护用例：状态机迁移、就绪等待与快速失败、健康检查判定、自动回滚三条件、YAML→JSON 类型收敛、变更历史不建外键（否则删不掉配置）、批次串行与失败即停。
-- 写操作验证规则有守护测试：`ZebraAgent/tests/test_verify_coverage.py`（每条写操作必须有规则或明确标注不可验证）。
+- 写操作验证规则有守护测试：[zebra-agent](https://github.com/ZebraOps/zebra-agent) 中的 `tests/test_verify_coverage.py`（每条写操作必须有规则或明确标注不可验证）。
 - 真实链路验证：kind 集群（context `kind-zebra`）上做过删 Pod、Deployment 滚动重启、改应用（`/readyz` → `/healthz`）等端到端演练，含审批与回滚。
 
 ## ⚠️ 已知限制
 
+- **凭据仅在配置密钥时加密**：未设置 `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` 时服务以明文模式启动（仅打 `WARN` 日志）；历史明文行需更新写入或执行 `cmd/migrate-creds` 才会重加密；且 GORM `Updates(map[string]any{...})` 会绕过模型 Hook，写凭据必须用结构体形式。
+- **文件下载整包缓冲在内存中**：`DownloadTar` / `DownloadPath` 将完整 `[]byte` 读入内存后写出（上传限制单文件 50 MB，但下载尚未流式化），下载超大目录可能耗尽进程内存。
+- **多副本选主未实现**：僵死任务回收与批次补放 ticker 默认按单实例运行假设设计，多副本同时运行可能重复推进同一批次的下一条任务。
 - **18 个写操作明确不可验证**（`exec` / `connect` / 一次性触发类），结果只在目标机或外部系统，需人工确认。
 - **生成器基线 126 条验证规则中仍有 66 条 weak 验证**（`strong 47 / medium 13`）：只证明「接口返回 2xx」，仍在向具体字段断言收敛。
-- **Jenkins 集成强依赖网络可达**，超时/凭据错误都表现为笼统的 500。
+- **Jenkins 集成强依赖网络可达**，超时/凭据错误都表现为笼统的 500（具体原因仅在服务端日志）。
 - **同应用同环境的发布已互斥**（应用层预检查 + 部分唯一索引），但**不同应用同时改同一份共享 ConfigMap 仍会互相覆盖**。
-- **批次仅对未完成项支持重排**：`POST /api/deploys/batch/:batchID/reorder` 只调整等待/未成功任务的顺序，已成功任务固定在队首。
+- **批次仅对未完成项支持重排与重试**：`POST /api/deploys/batch/:batchID/reorder` 与 `/retry` 只处理未成功任务，已成功任务固定在队首。
 - **健康检查的请求头只能写静态值**：不支持引用集群 Secret，带鉴权的探针需要把 token 写进应用配置。
-- **多副本选主未实现**：僵死任务回收与批次补放 ticker 默认按单实例运行假设设计。
+- **工作负载指标依赖 metrics-server**：集群未安装时控制台按设计显示 `null`（而非 `0`）。
 
 ---
 
@@ -544,14 +621,15 @@ kubectl create token zebra-sa --duration=87600h
 
 本仓库**不含任何真实凭据**：
 
-- 配置文件（`config/configs.yaml`）中的 `DatabaseURL`、`JWTSecret`、`JenkinsPass`、`GitLabToken`、`redis.password` 等敏感字段已清空，统一通过 `ZEBRA_` 前缀环境变量（或平台部署目录 `deploy/.env`）注入。
+- 配置文件（`config/configs.yaml`）中的 `DatabaseURL`、`JenkinsPass`、`GitLabToken`、`redis.password` 等敏感字段已清空，统一通过 `ZEBRA_` 前缀环境变量（或容器编排环境的 Compose `.env`）注入。
 - 落库的外部凭据列（K8s Token/CA、Git Token、镜像仓库口令、SSH 密码/私钥）在配置了 `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` 时由 GORM Hook 自动做 `AES-256-GCM` 字段级加密。
 
 | 变量 | 用途 |
 |---|---|
 | `ZEBRA_APP_DATABASEURL` | PostgreSQL 16 连接串（`zebra_cicd` 库） |
-| `ZEBRA_APP_JENKINSPASS`、`ZEBRA_APP_GITLABTOKEN` | 外部系统凭据 |
-| `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` | 数据库凭据列加密密钥 |
+| `ZEBRA_APP_RBACURL` | ZebraRBAC 地址（默认 `http://host.docker.internal:4122`；裸机 Linux 请设为 `http://127.0.0.1:4122`） |
+| `ZEBRA_APP_JENKINSPASS`、`ZEBRA_APP_GITLABTOKEN`、`ZEBRA_APP_HARBORUSER`、`ZEBRA_APP_HARBORPASSWORD` | 外部构建与制品系统凭据 |
+| `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` | 数据库凭据列加密密钥（建议固定 32 字节 `ZEBRA_FIELD_KEY`） |
 | `ZEBRA_INTERNAL_TOKEN` | 向控制面拉取 `platform_config` 热配置的内部令牌 |
 
 ## 🔗 相关仓库
@@ -574,5 +652,6 @@ kubectl create token zebra-sa --duration=87600h
 
 ## 📚 文档
 
-- 平台架构、AI Native 设计、运维手册、路线图：`ZebraAgent/docs/`（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
-- 项目门面与一键演示栈：`../zebraops`
+- 本仓库参考文档：[docs/configuration.md](./docs/configuration.md)（配置项）、[docs/errors.md](./docs/errors.md)（错误码）、[docs/schema.md](./docs/schema.md)（表结构）
+- 平台架构、AI Native 设计、运维手册、路线图：[ZebraAgent/docs](https://github.com/ZebraOps/zebra-agent/tree/main/docs)（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
+- 项目门面与一键演示栈：[zebraops](https://github.com/ZebraOps/zebraops)
