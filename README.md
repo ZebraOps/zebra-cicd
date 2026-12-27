@@ -30,8 +30,9 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 与基础设施执行中�
 - **全链路部署**：GitLab 拉取代码 → Jenkins 触发构建 → Harbor 推送镜像 → Kubernetes 滚动发布
 - **异步任务队列**：基于 Redis + Asynq；部署任务**不自动重试**（重跑会重复构建、状态来回翻），失败即终态，由人工或自动回滚处理
 - **应用 × 环境驱动**：发布参数由部署配置解析（模板/镜像/集群/命名空间），缺项直接阻断
-- **就绪即健康**：等 Deployment 真正就绪，再经 Pod proxy 探应用自身（状态码/响应体/请求头都可配）
+- **就绪即健康**：等 Deployment 真正就绪，再经 API Server Pod proxy（HTTP 探针）或 Pod 内 SPDY `exec` 探针校验应用自身（状态码/响应体/请求头或退出码均可配）
 - **可回滚可取消**：记录版本与改动资源；可回滚到任意历史版本、可取消进行中任务
+- **发布后观察窗自动护航**：非回滚生产/业务发布成功后自动进入观察窗（`deploy_guard.py`，默认 10 分钟），若期间触发该服务未静默 P0/P1 告警，自动计算 YAML 快照差异并生成人工回滚审批单；生产发布审批与 AI 写审批、作业审批统一汇聚于 `ZebraAdmin` 三合一审批中心（`/agent/approvals`），支持导出 SHA-256 证据回执
 - **批量发布**：同一环境多应用串行执行，失败即停或继续可配，支持未完成项重排顺序（`reorder`）与从失败项继续重试（`retry`）
 - **可审计**：任务发起人、状态迁移、部署配置变更（含改动后快照）全部落库
 - **按 tag 下发 + digest 留痕**：部署用的是 `repo:tag`（人一眼看出是哪次构建），同时解析 manifest digest 写进任务记录与 Pod 模板注解（`zebraops.io/image-tag` / `image-digest` / `deployed-at` / `deploy-task`）。看版本用 tag，核对「声明态 = 运行态」用 digest——曾整体改成按 digest 下发，一致性最好但镜像串里看不出构建时间，权衡后改回 tag 下发
@@ -75,7 +76,13 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 与基础设施执行中�
 - **超时真的改状态**：sweeper 每分钟落成 `CANCELLED`（不是只在前端标「已过期」——
   状态不改就会一直卡在互斥列表里，整个环境发不出去）
 - 拒绝 / 超时都写明原因；接口：`GET /api/approvals`（待审批列表）、`GET /api/deploys/:id/approval`（单条任务审批详情与剩余有效期）、`POST /api/deploys/:id/approve` · `/reject`
-- 列表页对 `PENDING_APPROVAL` 行内给「批准/拒绝」；环境是否为生产由 `environments.type` 决定（而非环境名）
+- 列表页对 `PENDING_APPROVAL` 行内给「批准/拒绝」，同时该审批单（`deploy_approvals`）也会统一展示在 `ZebraAdmin` **三合一审批中心**（`/agent/approvals`，汇聚 AI 动作审批、作业审批与生产发布审批），支持导出带 SHA-256 校验摘要的 **Evidence Receipt（证据回执）**；环境是否为生产由 `environments.type` 决定（而非环境名）
+
+### 发布后观察窗护航（Post-Deploy Watch Window Guard）
+
+非回滚任务到达 `SUCCESS` 终态后，自动进入发布后观察窗（由控制面 `deploy_guard.py` 巡检，时长受 `cicd.deploy.watch_window_minutes` 控制，默认 `10` 分钟）：
+
+- 观察窗内若监测到目标服务出现**未静默的 P0/P1 告警**，且 `cicd.deploy.watch_auto_approval = true`（默认开启），系统会自动计算本次发布与上一成功版本的 `deploy_release_snapshots` YAML 快照差异，自动创建一张回滚审批单（指向 `POST /cicd/api/deploys/{id}/rollback`）推送至三合一审批中心，由人工一键确认回滚，绝不静默越权执行。
 
 ### 发布前快照与内容级差异
 
@@ -87,20 +94,22 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 与基础设施执行中�
 快照差异回答「我们本来要部署什么」——模板少传一个变量、HPA 阈值被顺手改，
 只有后者看得出来。基线只取「成功过的那次」：失败任务渲染出来的东西可能没落到集群。
 
-### 发布结果通知（飞书）
+### 发布结果与审批通知（飞书）
 
-任务到终态（成功 / 失败 / 取消）后推一条到飞书群自定义机器人，失败带原因。
-配置在平台配置中心 `通知` 组：`cicd.notify.feishu_webhook`（空 = 不推）、
+任务到达终态（`SUCCESS` / `FAILED` / `CANCELLED`，受 `cicd.notify.on_finish` 开关控制）以及生产审批状态流转（进入 `PENDING_APPROVAL` 待审批、审批通过回到 `PENDING` 入队）时，向飞书群自定义机器人推送 `"msg_type": "text"` 纯文本通知（失败附带原因）。
+配置在平台配置中心 `通知` 组（未配置平台项时回退环境变量 `ZEBRA_FEISHU_WEBHOOK` / `ZEBRA_FEISHU_SECRET`）：`cicd.notify.feishu_webhook`（空 = 不推）、
 `cicd.notify.on_finish`、`cicd.notify.feishu_secret`（机器人开了「签名校验」时填）。
 
 - 签名算法：`hmac_sha256(key = timestamp + "\n" + secret, msg = "")`，base64
-- **飞书签名错/关键词不匹配返回 HTTP 200 + `code:19021`** —— 只看状态码会把「没发出去」当成功
+- **飞书签名错/关键词不匹配返回 HTTP 200 + `code:19021`** —— 只看状态码会把「没发出去」当成功，因此发送器会显式解析响应 JSON 中的 `code` / `StatusCode`
 - 「平台治理 → 平台配置 → 通知」有 **发送测试消息** 按钮（`POST /api/notify/test`），
-  会绕过 30 秒配置缓存，保存密钥后立刻测就能读到新值
+  会主动调用 `platformconfig.Invalidate()` 绕过 30 秒配置缓存，保存密钥后立刻测就能读到新值
 
-### 健康检查的判定条件
+### 健康检查的判定条件（HTTP Pod Proxy 与 SPDY `exec` 双模式）
 
-默认只探一个 Pod、只认 2xx。三种条件都可配，留空即保持默认：
+支持两种探针模式（默认只探一个 Ready Pod，开启 `AllPods` 则探全部 Ready Pod）：
+
+1. **HTTP 探针（默认）**：经 API Server 的 Pod proxy 发 HTTP `GET`，默认认 `200-299`，以下三种判定条件均可选配（留空保持默认）：
 
 | 字段 | 说明 |
 |---|---|
@@ -108,17 +117,19 @@ Zebra-CICD 是 ZebraOps 云原生运维平台的 CI/CD 与基础设施执行中�
 | 响应体需包含 | 例如 `/readyz` 返回 `{"status":"ok"}` 时填 `status` |
 | 请求头 | 每行 `Key: Value`（也接受 `Key=Value`），用于带鉴权的探针 |
 
-通过/失败都会把判定依据写进任务说明，失败时附实际响应体片段。
+2. **容器内命令探针（`type = "exec"`）**：通过 Kubernetes SPDY 执行器在目标容器内运行指定健康检查命令（适用于无 HTTP 端口的 Worker / 消费进程 / 自定义脚本），退出码为 `0` 判通过，非 `0` 附带 stdout/stderr 片段判失败。
 
-> 实现上不能用 `ProxyGet`：它把非 2xx 变成 error 并丢掉状态码，判不了「期望 503 = 未就绪」。
+通过/失败都会把判定依据写进任务说明，失败时附实际响应体或命令输出片段。
+
+> HTTP 探针实现上不能用 `ProxyGet`：它把非 2xx 变成 error 并丢掉状态码，判不了「期望 503 = 未就绪」。
 > 现在直接打 `RESTClient().Get().AbsPath("/api/v1/namespaces/<ns>/pods/<pod>:<port>/proxy<path>")`。
 
 ### 支持 apply 的资源类型
 
 | 客户端 | 资源 |
 |---|---|
-| typed client | Deployment / Service / ConfigMap / Namespace |
-| dynamic client（Server-Side Apply） | StatefulSet / DaemonSet / CronJob / Job / Ingress / HPA / Secret / PVC / ServiceAccount / PDB |
+| typed client（`clientset.CoreV1()`） | `Namespace`（`Create`）/ `ConfigMap`（typed Server-Side Apply）/ `Service`（typed Server-Side Apply） |
+| dynamic client（Server-Side Apply） | `Deployment`（经 `prepareDeploymentObject` 注入标签/注解后走 `applyUnstructured`）/ `StatefulSet` / `DaemonSet` / `CronJob` / `Job` / `Ingress` / `HPA` / `Secret` / `PVC` / `ServiceAccount` / `PDB` |
 
 未登记的 kind 会明确报错并列出支持清单——旧实现是「打一行 warn 然后当成功」，
 用户以为发上去了，集群里什么都没有。
@@ -190,18 +201,23 @@ SUCCESS / CANCELLED -> 终态
 
 ### 平台配置（`platform_config`，30 秒热生效）
 
-发布侧的阈值与开关不在本地配置文件里，统一在平台配置中心 `/settings` 修改：
+发布侧的阈值、通知与发布后观察窗策略不在本地配置文件里，统一在平台配置中心 `/settings` 修改（全平台共 35 个热配置键，其中发布相关核心键如下）：
 
 | 配置项 | 默认 | 效果 | 需重启 |
 |---|---|---|---|
-| `cicd.deploy.max_batch_size` | 20 | 批量发布一次最多几个应用（超限 400 并提示拆批） | 否 |
-| `cicd.task.stale_timeout_minutes` | 40 | 多久没动静的任务判为僵死并回收 | 否（每 10 分钟巡检时动态读取） |
-| `cicd.approval.timeout_minutes` | 30 | 生产发布审批单有效期（分钟） | 否 |
-| `feature.deploy.auto_rollback_default` | false | 新建部署配置时「失败自动回滚」的默认值 | 否 |
+| `cicd.deploy.max_batch_size` | `20` | 批量发布一次最多几个应用（超限 400 并提示拆批） | 否 |
+| `cicd.task.stale_timeout_minutes` | `40` | 多久没动静的任务判为僵死并回收 | 否（每 10 分钟巡检时动态读取） |
+| `cicd.approval.timeout_minutes` | `30` | 生产发布审批单有效期（分钟） | 否 |
+| `feature.deploy.auto_rollback_default` | `false` | 新建部署配置时「失败自动回滚」的默认值 | 否 |
+| `cicd.notify.feishu_webhook` | `""` | 飞书自定义机器人 Webhook 地址（空则回退 `ZEBRA_FEISHU_WEBHOOK`，仍为空则不推送） | 否 |
+| `cicd.notify.feishu_secret` | `""` | 飞书机器人签名密钥（空则回退 `ZEBRA_FEISHU_SECRET`） | 否 |
+| `cicd.notify.on_finish` | `true` | 任务到达终态（`SUCCESS` / `FAILED` / `CANCELLED`）时是否发送飞书通知 | 否 |
+| `cicd.deploy.watch_window_minutes` | `10` | 发布成功后观察窗时长（分钟，供控制面 `deploy_guard.py` 监控新发服务告警） | 否 |
+| `cicd.deploy.watch_auto_approval` | `true` | 观察窗内命中未静默 P0/P1 告警时是否自动生成回滚审批单 | 否 |
 
-读取实现：`internal/platformconfig/config.go`（30s TTL 缓存，任何异常回落默认值，不阻塞发布）。
-容器里读平台配置默认走 `host.docker.internal:4125`，并且必须通过环境变量（或 Compose `.env`）注入 `ZEBRA_INTERNAL_TOKEN`
-——**没注入时不会报错，只会永远用默认值**，这是排查「改了配置没生效」时第一个该看的地方。
+读取实现：`internal/platformconfig/config.go`（默认 `30s` TTL 缓存，可通过 `ZEBRA_CONFIG_TTL_SECONDS` 调整；任何异常回落默认值，不阻塞发布）。
+注意代码中默认拉取地址为 `http://127.0.0.1:4125/internal/settings/effective`：**在容器内运行时必须显式注入 `ZEBRA_SETTINGS_URL=http://host.docker.internal:4125/internal/settings/effective` 以及 `ZEBRA_INTERNAL_TOKEN`**
+——**未注入时不会报错，只会永远静默使用代码默认值**，这是排查「改了配置没生效」时第一个该看的地方。
 
 两条边界：
 
@@ -210,7 +226,7 @@ SUCCESS / CANCELLED -> 终态
 
 ### 项目级权限
 
-应用与发布任务都受项目授权约束（`role_repos` / RBAC 用户级授权求交集）：能看见的项目才看得见应用，能看见应用才能发。
+应用与发布任务都受项目授权约束（角色绑定 `role_repos` 与 RBAC 用户级单独授权 `user_grants[repo]` **求并集** `role_repos ∪ user_grants[repo]`，经网关 `X-Allowed-Repos` 注入）：能看见的项目才看得见应用，能看见应用才能发。
 回滚同样要过守卫 —— 早期 `rollback` handler 漏了这道检查，受限账号能给别人的任务建回滚（已修并补测试）。
 
 ## 🗄️ 代码仓库服务（配置管理 → 代码仓库）
@@ -234,10 +250,11 @@ SUCCESS / CANCELLED -> 终态
 | `PUT` / `DELETE /api/git-servers/:id` | 更新（令牌留空则保持不变）/ 删除站点 |
 | `POST /api/git-servers/test` | 用**表单当前填写的值**测试连通性（无需先保存） |
 | `POST /api/git-servers/:id/test` | 测试已保存站点的连通性，并把测试时间/结果/原因写回该行 |
-| `GET /api/git-servers/:id/projects?search=&page=&size=` | 分页浏览站点可见项目（服务端分页，带 `imported` 标记） |
-| `POST /api/git-servers/:id/import-repos` | 仅导入勾选的项目（`{project_ids}`） |
+| `GET /api/git-servers/:id/projects?search=&page=&size=` | 分页浏览站点可见项目（服务端分页，带 `imported` 标记；`total` 返回当前页实际条数） |
+| `POST /api/git-servers/:id/import-repos` | 仅导入勾选的项目（请求体 `{"project_paths": ["owner/repo", ...]}`，跨 GitLab/GitHub/Gitee/Gitea 统一按完整路径认领） |
 | `POST /api/git-servers/:id/sync-repos` | 幂等同步当前令牌可见的全部非归档项目 |
-| `GET /api/git-servers/:id/project` · `/:id/refs` | 查询单个项目详情 · 拉取该项目分支或标签列表 |
+| `GET /api/git-servers/:id/project?path=<owner/repo>` | 按项目完整路径查询单个项目详情（新建仓库时自动回填字段） |
+| `GET /api/git-servers/:id/refs?path=<owner/repo>&kind=branch\|tag&search=` | 按项目完整路径拉取分支或标签列表（支持关键字过滤） |
 
 ### 连通性测试
 
@@ -266,7 +283,7 @@ SUCCESS / CANCELLED -> 终态
 页面上是「代码仓库」行内的**同步仓库**按钮，弹窗给出「拉取 / 新增 / 更新 / 跳过」四个数。
 
 也可以在「项目管理」里按项目挑：`GET /api/git-servers/:id/projects?search=&page=&size=10`
-（服务端分页 + 搜索，带 `imported` 标记）→ `POST /api/git-servers/:id/import-repos {project_ids}` 只导入勾选的。
+（服务端分页 + 搜索，带 `imported` 标记，`total` 为当前页返回条数）→ `POST /api/git-servers/:id/import-repos`（请求体 `{"project_paths": ["owner/repo", ...]}`）只导入勾选的。
 
 ### 构建任务的 Git 引用从哪来
 
@@ -306,12 +323,12 @@ SUCCESS / CANCELLED -> 终态
 
 ### 诊断上下文包
 
-`GET /api/k8s/clusters/:id/diagnose-context?namespace=&workload=&kind=` 由服务端组装现场快照：
-工作负载状态、Pod 明细、事件、日志尾 8KB、指标、`recent_deploys`、`trace_id`。
+`GET /api/k8s/clusters/:id/diagnose-context?namespace=&workload=&kind=&pod=` 由服务端一次组装现场快照，返回结构为：
+`{source, cluster_id, namespace, workload, pods, total_pods, problem_pods, events, log_tail, log_previous, log_truncated, summary}`（针对单个目标异常/指定 Pod 抓取最近 200 行且上限 8 KB 的当前日志 `log_tail` 与前次崩溃容器日志 `log_previous`，超出时标记 `log_truncated: true`）。
 
 **Pod 选取规则**：先取全量（上限 1000）再按健康度分组——未就绪 / 有重启 / 容器非 running / 有过退出码
-算异常，异常的全给（最多 10 个）、正常的补 2 个作对照，最多 12 条进上下文；
-`summary` 里写明「Pod 总数：N，其中异常 M 个」。
+算异常，异常的全给（最多 10 个）、正常的补 2 个作对照，最多 12 条进 `pods` 上下文；
+`summary` 里写明总 Pod 数 `total_pods` 与异常数 `problem_pods`。
 这样几十上百 Pod 的服务不会因为“按页截断”把真正出问题的挡在外面。
 
 ### 节点 SSH 与容器操作
@@ -322,7 +339,7 @@ SUCCESS / CANCELLED -> 终态
 | `GET /api/linux-machines/:id/containers/:cid/logs` | `since` 秒级增量（前端按最大重叠行去重） |
 | `GET /api/linux-machines/:id/containers/:cid/terminal` | `docker exec -it` 进容器 |
 | `GET/POST /api/linux-machines/:id/download`、`.../upload` | 节点与容器内文件传输（容器走 `docker exec` 打 tar） |
-| `POST /api/linux-machines/batch-command` | 多主机批量执行命令 |
+| `POST /api/linux-machines/batch-command` | 多主机批量执行命令（**强制两步确认**：先传 `dry_run: true` 校验目标主机与命令并签发 5 分钟有效、单次消费的 `confirm_token`，再带 `confirm_token` 真正执行） |
 
 > **WebSocket 空闲超时提示**：边缘 Nginx 或反向代理需调大 WebSocket 空闲读写超时（如 `proxy_read_timeout 3600s;` / `proxy_send_timeout 3600s;`），否则默认 60 秒无输入时终端长连接会被代理层断开。
 
@@ -343,13 +360,13 @@ SUCCESS / CANCELLED -> 终态
 
 发布与执行中枢：连着 GitLab（代码）、Jenkins（流水线）、Harbor/Registry（镜像）、Kubernetes（运行时）、Linux 机器（部署目标）。
 
-**AI 层的接入方式**：小马通过 MCP 调用本服务的 REST 接口完成「看一眼 / 改一下」，每个写操作都套了三道闸：
+**AI 层的接入方式**：小马通过 MCP 调用本服务的 REST 接口完成「看一眼 / 改一下」。全平台目录共 **67 个契约工具 / 338 个动作**（运行时总计 **72 个 MCP 工具**），其中 `cicd` 服务占 **32 个契约工具 / 164 个动作**（覆盖 177 条路由）。每个写操作都套了三道闸：
 
 1. **dry-run**：先算一遍影响，不落库。
-2. **人工审批**：审批单进 `agent_approval`，人批准后才执行。
+2. **人工审批**：审批单进三合一审批中心（`agent_approval` / `deploy_approvals`），人批准后才执行。
 3. **Verify + 回滚**：执行后回查真实状态，`rollback_rules.yaml` 白名单字段支持撤回。
 
-全平台 144 个非只读写操作中，生成器基线验证规则共 **126 条**：**strong 47**（断言具体字段值）/ **medium 13**（用返回 `id` 回查）/ **weak 66**（只证明接口返回 2xx）；另有 **18 个明确标为不可验证**（如 `cicd_servers.exec`、`cicd_k8s_cluster.connect`、`cicd_linux_machines.connect` 等，结果只存在于目标机或一次性通道上），未覆盖 **0**（运行时叠加手写与自动规则合并去重后共 **131 条**有效规则）。
+全平台 **179 个非只读动作**（`write 131 / destructive 48`）中，生成器基线验证规则共 **149 条**：**strong 112**（断言具体字段值）/ **medium 15**（用返回 `id` 回查）/ **weak 22**（只证明接口返回 2xx，受 `test_weak_rules_bounded_at_25` 硬上限 `<= 25` 守护）；另有 **30 个明确标为不可验证**（`149 + 30 = 179`，如 `cicd_servers.exec`、`cicd_k8s_cluster.connect`、`cicd_linux_machines.connect` 等，结果只存在于目标机或一次性通道上），未覆盖 **0**；运行时叠加手写与自动规则合并去重后共 **154 条**有效规则。
 
 ---
 
@@ -410,12 +427,12 @@ ZebraCICD/
 ### 前置依赖
 
 - Go 1.25+
-- PostgreSQL 16（服务启动时自动建表迁移）
+- PostgreSQL 16（服务启动时 `main.go` 执行核心模型 `AutoMigrate`，另有 5 张业务演进表 `deploy_approvals`、`deploy_release_snapshots`、`deploy_operations`、`k8s_object_versions`、`param_template_histories` 由 `internal/service` 各模块初始化时按需 `AutoMigrate`）
 - Redis（Asynq 任务队列，默认 `127.0.0.1:6379`）
 
 ### 配置
 
-所有配置均可通过 `config/configs.yaml` 或环境变量覆盖，环境变量前缀为 `ZEBRA_`：
+核心配置可通过 `config/configs.yaml` 或 `ZEBRA_` 前缀环境变量覆盖，另有运行时环境变量控制热配置拉取、滚动超时、集群拉取镜像地址替换与飞书兜底通知：
 
 | 配置项（YAML 路径）         | 环境变量                   | 说明                                                     | 默认值（`config.go` / `configs.yaml`） |
 | --------------------------- | -------------------------- | -------------------------------------------------------- | -------------------------------------- |
@@ -434,6 +451,11 @@ ZebraCICD/
 | `redis.password`            | `ZEBRA_REDIS_PASSWORD`     | Redis 密码                                               | —                                      |
 | `redis.db`                  | `ZEBRA_REDIS_DB`           | Redis DB 编号                                            | `0`                                    |
 | `worker.concurrency`        | `ZEBRA_WORKER_CONCURRENCY` | Asynq Worker 并发数                                      | `3`                                    |
+| —（运行时环境变量）         | `ZEBRA_SETTINGS_URL`       | 平台热配置接口地址；**容器内必须显式设为 `http://host.docker.internal:4125/internal/settings/effective`** | `http://127.0.0.1:4125/internal/settings/effective` |
+| —（运行时环境变量）         | `ZEBRA_CONFIG_TTL_SECONDS` | `platform_config` 本地缓存 TTL（秒）                     | `30`                                   |
+| —（运行时环境变量）         | `ZEBRA_DEPLOY_ROLLOUT_TIMEOUT_SECONDS` | K8s 工作负载滚动就绪等待超时（秒）           | `180`                                  |
+| —（运行时环境变量）         | `ZEBRA_REGISTRY_PULL`      | K8s 节点侧拉取镜像使用的 Registry 地址覆盖（解决容器/宿主机/kind 节点视角不一致） | — |
+| —（运行时环境变量）         | `ZEBRA_FEISHU_WEBHOOK` / `ZEBRA_FEISHU_SECRET` | 平台配置中心未填写飞书 Webhook / 签名密钥时的环境变量兜底值 | — |
 
 ### 运行
 
@@ -607,8 +629,8 @@ kubectl create token zebra-sa --duration=87600h
 - **凭据仅在配置密钥时加密**：未设置 `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` 时服务以明文模式启动（仅打 `WARN` 日志）；历史明文行需更新写入或执行 `cmd/migrate-creds` 才会重加密；且 GORM `Updates(map[string]any{...})` 会绕过模型 Hook，写凭据必须用结构体形式。
 - **文件下载整包缓冲在内存中**：`DownloadTar` / `DownloadPath` 将完整 `[]byte` 读入内存后写出（上传限制单文件 50 MB，但下载尚未流式化），下载超大目录可能耗尽进程内存。
 - **多副本选主未实现**：僵死任务回收与批次补放 ticker 默认按单实例运行假设设计，多副本同时运行可能重复推进同一批次的下一条任务。
-- **18 个写操作明确不可验证**（`exec` / `connect` / 一次性触发类），结果只在目标机或外部系统，需人工确认。
-- **生成器基线 126 条验证规则中仍有 66 条 weak 验证**（`strong 47 / medium 13`）：只证明「接口返回 2xx」，仍在向具体字段断言收敛。
+- **30 个非只读动作明确不可验证**（`exec` / `connect` / 一次性触发类），结果只在目标机或外部系统，需人工确认。
+- **生成器基线 149 条验证规则中含 22 条 weak 验证**（`strong 112 / medium 15 / weak 22`，由 `test_weak_rules_bounded_at_25` 硬锁 `<= 25` 上限；运行时合并手写规则后共 **154 条**有效规则）：weak 规则仅证明「接口返回 2xx」，仍在持续向具体字段断言收敛。
 - **Jenkins 集成强依赖网络可达**，超时/凭据错误都表现为笼统的 500（具体原因仅在服务端日志）。
 - **同应用同环境的发布已互斥**（应用层预检查 + 部分唯一索引），但**不同应用同时改同一份共享 ConfigMap 仍会互相覆盖**。
 - **批次仅对未完成项支持重排与重试**：`POST /api/deploys/batch/:batchID/reorder` 与 `/retry` 只处理未成功任务，已成功任务固定在队首。
@@ -630,7 +652,10 @@ kubectl create token zebra-sa --duration=87600h
 | `ZEBRA_APP_RBACURL` | ZebraRBAC 地址（默认 `http://host.docker.internal:4122`；裸机 Linux 请设为 `http://127.0.0.1:4122`） |
 | `ZEBRA_APP_JENKINSPASS`、`ZEBRA_APP_GITLABTOKEN`、`ZEBRA_APP_HARBORUSER`、`ZEBRA_APP_HARBORPASSWORD` | 外部构建与制品系统凭据 |
 | `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` | 数据库凭据列加密密钥（建议固定 32 字节 `ZEBRA_FIELD_KEY`） |
-| `ZEBRA_INTERNAL_TOKEN` | 向控制面拉取 `platform_config` 热配置的内部令牌 |
+| `ZEBRA_INTERNAL_TOKEN` | 向控制面拉取 `platform_config` 热配置的内部令牌（未设置时静默回退默认值） |
+| `ZEBRA_SETTINGS_URL` / `ZEBRA_CONFIG_TTL_SECONDS` | 平台热配置接口地址（默认 `http://127.0.0.1:4125/internal/settings/effective`，容器内须覆写为 `http://host.docker.internal:4125/internal/settings/effective`）与缓存 TTL（默认 `30` 秒） |
+| `ZEBRA_DEPLOY_ROLLOUT_TIMEOUT_SECONDS` / `ZEBRA_REGISTRY_PULL` | 部署滚动等待超时（默认 `180` 秒）与 K8s 节点拉取镜像 Registry 地址改写 |
+| `ZEBRA_FEISHU_WEBHOOK` / `ZEBRA_FEISHU_SECRET` | 飞书机器人 Webhook 与签名密钥的环境变量兜底配置 |
 
 ## 🔗 相关仓库
 

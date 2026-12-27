@@ -32,11 +32,12 @@ Zebra-CICD is the CI/CD and Kubernetes execution service of the ZebraOps cloud-n
 - **End-to-End Deployment**: GitLab → Jenkins → Harbor → Kubernetes rolling release
 - **Async Task Queue**: Redis + Asynq. Deploy tasks are **not retried automatically** (`MaxRetry(0)`) — a retry would rebuild, flip statuses back and forth and re-trigger auto-rollback. Failure is terminal; handle it by redeploy or rollback
 - **Application × environment driven**: Jenkins job / templates / image / cluster / namespace all come from the deployment config; missing items block the request before anything runs
-- **Ready means actually ready**: wait for rollout, then probe the app itself through the Pod proxy (expected status / body substring / headers configurable)
+- **Ready means actually ready**: wait for rollout, then probe the app itself via the API-server HTTP Pod proxy (expected status / body substring / headers) or an in-container SPDY `exec` health probe
 - **Tag for humans, digest for proof**: the manifest is rendered with `repo:tag` (you can see which build it is), while the resolved manifest digest is recorded on the task and in Pod annotations (`zebraops.io/image-tag` / `image-digest` / `deployed-at` / `deploy-task`)
 - **Rollback & cancel**: version timeline with rollback to any historical version; in-flight tasks can be cancelled
 - **Batch deploy**: multiple applications to one environment, executed **serially**, stop-on-failure or continue; the batch can be reordered and retried from the failed item
-- **Production approval gate**: tasks targeting an environment with `type=prod` are created as `PENDING_APPROVAL` and are not queued until a second operator approves (self-approval is rejected; the request expires)
+- **Production approval gate & Unified 3-in-1 Approval Center**: tasks targeting an environment with `type=prod` are created as `PENDING_APPROVAL` (`deploy_approvals`) and surface alongside AI action approvals and job approvals in `ZebraAdmin`'s Unified Approval Center (`/agent/approvals`) with SHA-256 Evidence Receipt export
+- **Post-deploy watch window guard**: non-rollback `SUCCESS` releases automatically enter a watch window (`deploy_guard.py`, default 10 min); unsilenced P0/P1 alerts on the deployed service compute a YAML snapshot diff and create a human rollback approval (`POST /cicd/api/deploys/{id}/rollback`)
 - **Code repository (git server) registry**: register GitLab/GitHub/Gitee/Gitea/other HTTP sites once, test connectivity, then sync or import their projects into the project list
 - **Cluster & node operations console**: workload overview, Pod logs/events/terminal/file transfer, configmap & secret versioning, node SSH and container exec
 - **Auditable**: task initiator, every status transition, and deployment-config changes (with snapshot) are persisted
@@ -70,25 +71,29 @@ preflight → create task (per app×env mutex) → Jenkins build → push to Har
 | Change record | Records which resources were actually touched |
 | On failure | Status FAILED with a human-readable reason; optional auto-rollback to the last successful version |
 
-### Health-check conditions
+### Health-check conditions (HTTP Pod proxy & SPDY `exec` modes)
 
-Default: probe one pod, accept 2xx. All three conditions are optional:
+Two probe modes are supported (probing one Ready Pod by default, or all Ready Pods when `AllPods` is enabled):
+
+1. **HTTP Pod-proxy probe (default)** — sends an HTTP `GET` via the API-server Pod proxy and accepts `200-299` by default. All three assertions are optional:
 
 | Field | Meaning |
 |---|---|
 | Expected status | `200` / `200-299` / `200,204` / `200,300-399`; empty = 200-299 |
 | Body contains | e.g. `/readyz` returning `{"status":"ok"}` → put `status` |
-| Headers | one `Key: Value` per line, for authenticated probes |
+| Headers | one `Key: Value` (or `Key=Value`) per line, for authenticated probes |
 
-> `ProxyGet` cannot be used here: it turns non-2xx into an error and drops the status code, so
-> "expect 503 while not ready" is impossible to express. We call the Pod proxy path directly instead.
+2. **In-container command probe (`type = "exec"`)** — executes a health-check command inside the target container over Kubernetes SPDY (ideal for queue workers or background consumers without an HTTP port); exit code `0` passes, while non-zero fails with stdout/stderr excerpts recorded in the task message.
+
+> For HTTP probes, `ProxyGet` cannot be used: it turns non-2xx into an error and drops the status code, so
+> "expect 503 while not ready" is impossible to express. We call `RESTClient().Get().AbsPath("/api/v1/namespaces/<ns>/pods/<pod>:<port>/proxy<path>")` directly instead.
 
 ### Supported resource kinds
 
 | Client | Kinds |
 |---|---|
-| typed client | Deployment / Service / ConfigMap / Namespace |
-| dynamic client (server-side apply) | StatefulSet / DaemonSet / CronJob / Job / Ingress / HPA / Secret / PVC / ServiceAccount / PDB |
+| typed client (`clientset.CoreV1()`) | `Namespace` (`Create`) / `ConfigMap` (typed Server-Side Apply) / `Service` (typed Server-Side Apply) |
+| dynamic client (server-side apply) | `Deployment` (via `prepareDeploymentObject` → `applyUnstructured`) / `StatefulSet` / `DaemonSet` / `CronJob` / `Job` / `Ingress` / `HPA` / `Secret` / `PVC` / `ServiceAccount` / `PDB` |
 
 Unknown kinds now fail loudly with the supported list — the old behaviour was "log a warning, return success",
 which made people believe the workload was deployed when the cluster had nothing.
@@ -158,7 +163,13 @@ expire  → auto-rejected by the ticker (ExpireOverdueApprovals)
 | `POST /api/deploys/:id/approve` · `/reject` | decide (self-approval is refused by the service, not by the UI) |
 
 Whether an environment is "production" is decided by `environments.type`, not by its name — names change,
-the type does not.
+the type does not. Production release approvals (`deploy_approvals`) also surface in `ZebraAdmin`'s **Unified 3-in-1 Approval Center** (`/agent/approvals`, unifying AI action approvals, scheduled/orchestrated job approvals, and production release approvals) with SHA-256 **Evidence Receipt** export.
+
+### Post-deploy watch window guard
+
+Once a non-rollback release reaches `SUCCESS`, it automatically enters a post-deploy watch window monitored by `deploy_guard.py` (duration controlled by `cicd.deploy.watch_window_minutes`, default `10` minutes):
+
+- If an **unsilenced P0/P1 alert** fires on the deployed service during the watch window and `cicd.deploy.watch_auto_approval` is `true` (default), the control plane computes the YAML snapshot diff against the previous successful release (`deploy_release_snapshots`) and creates a human rollback approval targeting `POST /cicd/api/deploys/{id}/rollback` in the Unified Approval Center — accelerating recovery without silently rolling back behind operators' backs.
 
 ### Pre-deploy snapshots & content-level diff
 
@@ -166,27 +177,30 @@ the type does not.
 
 How this differs from `changes` (which reads back live cluster objects *after* apply): `changes` answers *"what changed inside the cluster"*, whereas snapshot diff answers *"what we intended to deploy"* — catching missing template variables or an accidentally edited HPA threshold even when `apply` fails midway. Only successful releases serve as the diff baseline because a failed task's manifest may never have reached the cluster.
 
-### Release notifications (Feishu)
+### Release & approval notifications (Feishu)
 
-When a task reaches a terminal state (`SUCCESS` / `FAILED` / `CANCELLED`), ZebraCICD can push a summary card (including failure reason) to a Feishu custom group bot. Configure under Platform Settings → `Notifications`: `cicd.notify.feishu_webhook` (empty = disabled), `cicd.notify.on_finish`, and `cicd.notify.feishu_secret` (when bot signature verification is enabled).
+When a task reaches a terminal state (`SUCCESS` / `FAILED` / `CANCELLED`, gated by `cicd.notify.on_finish`) or transitions through production approval (`PENDING_APPROVAL` on creation, and approved back to `PENDING`), ZebraCICD pushes a `"msg_type": "text"` plain-text notification (including failure reason on `FAILED`) to a Feishu custom group bot. Configure under Platform Settings → `Notifications` (falling back to `ZEBRA_FEISHU_WEBHOOK` / `ZEBRA_FEISHU_SECRET` env vars when unset): `cicd.notify.feishu_webhook` (empty = disabled), `cicd.notify.on_finish`, and `cicd.notify.feishu_secret` (when bot signature verification is enabled).
 
 - Signature algorithm: `base64(hmac_sha256(key = timestamp + "\n" + secret, msg = ""))`
-- **Feishu gotcha**: a bad signature or keyword mismatch returns **HTTP 200 with body `{"code": 19021, ...}`** — checking HTTP status alone would treat a silently dropped alert as delivered, so the notifier parses the JSON `code` field explicitly.
-- **Test button** (`POST /api/notify/test` in Platform Governance → Platform Settings → Notifications) bypasses the 30-second config cache so newly saved webhook/secret values can be verified immediately.
+- **Feishu gotcha**: a bad signature or keyword mismatch returns **HTTP 200 with body `{"code": 19021, ...}`** — checking HTTP status alone would treat a silently dropped alert as delivered, so the notifier parses the JSON `code` / `StatusCode` fields explicitly.
+- **Test button** (`POST /api/notify/test` in Platform Governance → Platform Settings → Notifications) calls `platformconfig.Invalidate()` to bypass the 30-second config cache so newly saved webhook/secret values can be verified immediately.
 
 ### Platform configuration (`platform_config`, 30 s hot reload)
 
 | Key | Default | Effect | Restart needed |
 |---|---|---|---|
-| `cicd.deploy.max_batch_size` | 20 | max applications per batch (over the limit → 400 with "split the batch") | no |
-| `cicd.task.stale_timeout_minutes` | 40 | tasks with no progress for this long are reclaimed as FAILED | no (re-read on each 10-minute tick) |
-| `cicd.approval.timeout_minutes` | 30 | production approval window | no |
-| `feature.deploy.auto_rollback_default` | false | default of "auto-rollback on failure" for **new** deployment configs | no |
+| `cicd.deploy.max_batch_size` | `20` | max applications per batch (over the limit → 400 with "split the batch") | no |
+| `cicd.task.stale_timeout_minutes` | `40` | tasks with no progress for this long are reclaimed as FAILED | no (re-read on each 10-minute tick) |
+| `cicd.approval.timeout_minutes` | `30` | production approval window (minutes) | no |
+| `feature.deploy.auto_rollback_default` | `false` | default of "auto-rollback on failure" for **new** deployment configs | no |
+| `cicd.notify.feishu_webhook` | `""` | Feishu custom bot webhook URL (falls back to `ZEBRA_FEISHU_WEBHOOK`; empty = disabled) | no |
+| `cicd.notify.feishu_secret` | `""` | Feishu custom bot HMAC secret (falls back to `ZEBRA_FEISHU_SECRET`) | no |
+| `cicd.notify.on_finish` | `true` | send Feishu plain-text notification on terminal task states (`SUCCESS` / `FAILED` / `CANCELLED`) | no |
+| `cicd.deploy.watch_window_minutes` | `10` | post-deploy watch window (minutes) monitored by `deploy_guard.py` | no |
+| `cicd.deploy.watch_auto_approval` | `true` | auto-create rollback approval with YAML diff when unsilenced P0/P1 alerts hit during watch window | no |
 
-Implementation: `internal/platformconfig/config.go` (30 s TTL cache, any error falls back to the default,
-never blocks a deploy). Inside a container the control plane is reached at `host.docker.internal:4125` and
-`ZEBRA_INTERNAL_TOKEN` must be injected — **without it there is no error, just the defaults forever**,
-which is the first thing to inspect when "I changed the setting and nothing happened".
+Implementation: `internal/platformconfig/config.go` (default `30 s` TTL cache, configurable via `ZEBRA_CONFIG_TTL_SECONDS`; any error falls back to the default and never blocks a deploy).
+**Important container note**: the compiled default settings URL in code is `http://127.0.0.1:4125/internal/settings/effective`, so inside a container you **must explicitly inject `ZEBRA_SETTINGS_URL=http://host.docker.internal:4125/internal/settings/effective` alongside `ZEBRA_INTERNAL_TOKEN`** — **without them there is no error, just code defaults forever**, which is the first thing to inspect when "I changed the setting and nothing happened".
 
 Two boundaries:
 
@@ -230,10 +244,11 @@ list" is where individual repositories live.
 | `PUT` / `DELETE /api/git-servers/:id` | update / delete |
 | `POST /api/git-servers/test` | test the **values currently in the form** (nothing saved yet) |
 | `POST /api/git-servers/:id/test` | test the saved config, writes time / result / reason back to the row |
-| `GET /api/git-servers/:id/projects?search=&page=&size=` | browse the site's projects (server-side paging, `imported` flag) |
-| `POST /api/git-servers/:id/import-repos` | import the selected projects (`{project_ids}`) |
-| `POST /api/git-servers/:id/sync-repos` | sync **all** visible projects, idempotent |
-| `GET /api/git-servers/:id/project` · `/:id/refs` | one project's detail · its branches or tags |
+| `GET /api/git-servers/:id/projects?search=&page=&size=` | browse the site's projects (server-side paging, `imported` flag; `total` returns the current-page item count) |
+| `POST /api/git-servers/:id/import-repos` | import the selected projects (`{"project_paths": ["owner/repo", ...]}`) |
+| `POST /api/git-servers/:id/sync-repos` | sync **all** visible non-archived projects, idempotent |
+| `GET /api/git-servers/:id/project?path=<owner/repo>` | fetch one project's detail by full `owner/repo` path |
+| `GET /api/git-servers/:id/refs?path=<owner/repo>&kind=branch\|tag&search=` | list branches or tags for `<owner/repo>` with optional keyword filter |
 
 Connectivity testing calls each platform's "current user" endpoint (`/api/v4/user` + `PRIVATE-TOKEN` for
 GitLab, `/user` + bearer for GitHub, `/api/v1/user` for Gitea, `?access_token=` for Gitee) and translates
@@ -281,12 +296,12 @@ Metrics come from `metrics.k8s.io` and are returned as **null, not 0, when unava
 
 ### Diagnostic context bundle
 
-`GET /api/k8s/clusters/:id/diagnose-context?namespace=&workload=&kind=` assembles the scene server-side:
-workload status, Pod details, events, last 8 KB of each log, metrics, `recent_deploys` and a `trace_id`.
+`GET /api/k8s/clusters/:id/diagnose-context?namespace=&workload=&kind=&pod=` assembles a diagnostic snapshot server-side and returns:
+`{source, cluster_id, namespace, workload, pods, total_pods, problem_pods, events, log_tail, log_previous, log_truncated, summary}` — capturing up to the last 200 lines / 8 KB cap (`log_tail` and `log_previous`, flagging `log_truncated: true` when clipped) for the single target Pod alongside workload events and Pod status.
 
 Pod selection: fetch everything (cap 1000), then group by health — not-ready / restarted / container not
 running / previous exit code counts as abnormal. **All** abnormal Pods are included (max 10) plus 2 healthy
-ones as a control, at most 12 in the bundle, and `summary` states "total Pods: N, abnormal: M". A service
+ones as a control, at most 12 in `pods`, and `summary` reports `total_pods` and `problem_pods`. A service
 with a hundred Pods therefore cannot have the broken one truncated away.
 
 ### Node SSH and containers
@@ -297,7 +312,7 @@ with a hundred Pods therefore cannot have the broken one truncated away.
 | `GET /api/linux-machines/:id/containers/:cid/logs` | `since`-based increments (the UI de-duplicates by overlapping lines) |
 | `GET /api/linux-machines/:id/containers/:cid/terminal` | `docker exec -it` into a container |
 | `GET`/`POST /api/linux-machines/:id/download` · `/upload` | files on the node or inside a container (container paths go through `docker exec` + tar) |
-| `POST /api/linux-machines/batch-command` | run one command across several hosts |
+| `POST /api/linux-machines/batch-command` | run one command across several hosts (**two-step confirmation required**: call with `dry_run: true` first to receive a 5-minute single-use `confirm_token`, then submit `confirm_token` to execute) |
 
 > **WebSocket idle timeout note**: configure edge Nginx or reverse proxies with sufficiently long WebSocket idle timeouts (e.g. `proxy_read_timeout 3600s;` and `proxy_send_timeout 3600s;`), otherwise idle terminal sessions disconnect at the default 60-second proxy timeout.
 
@@ -320,14 +335,13 @@ It is the release and execution hub: wired to GitLab (code), Jenkins (pipelines)
 Kubernetes (runtime) and Linux hosts (deployment targets).
 
 **How the AI layer plugs in**: the assistant calls this service's REST API over MCP for "take a look / change
-one thing", and every write goes through three gates:
+one thing". Across the platform catalog's **67 contract tools / 338 actions** (**72 MCP tools** in total at runtime), `cicd` accounts for **32 contract tools / 164 actions** (covering 177 routes), and every write goes through three gates:
 
 1. **dry-run** — compute the impact first, persist nothing.
-2. **Human approval** — an approval record is created; nothing executes until a person approves it.
-3. **Verify + rollback** — after execution the real state is read back, and whitelisted fields can be
-   reverted.
+2. **Human approval** — an approval record is created in the Unified 3-in-1 Approval Center (`agent_approval` / `deploy_approvals`); nothing executes until a person approves it.
+3. **Verify + rollback** — after execution the real state is read back, and whitelisted fields (`rollback_rules.yaml`) can be reverted.
 
-Across all 144 non-read-only platform actions, the generator baseline defines **126 verification rules** (**strong 47 / medium 13 / weak 66**) plus **18 explicitly unverifiable actions** (0 uncovered; 131 effective rules at runtime after merging handwritten and generated rule files). `exec` / `connect` style operations (remote shell, cluster connectivity checks) fall in those 18 unverifiable actions — their output lives on the target host and stays a human judgement.
+Across all **179 non-read-only platform actions** (`write 131 / destructive 48`), the generator baseline defines **149 verification rules** (**strong 112 / medium 15 / weak 22**, with weak rules hard-capped `<= 25` by `test_weak_rules_bounded_at_25`) plus **30 explicitly unverifiable actions** (`149 + 30 = 179`, **0 uncovered**; **154 effective rules** at runtime after merging handwritten and generated rule files). `exec` / `connect` style operations (remote shell, cluster connectivity checks) fall in those 30 unverifiable actions — their output lives on the target host and stays a human judgement.
 
 ## 🌳 Directory Structure
 
@@ -387,12 +401,12 @@ ZebraCICD/
 ### Prerequisites
 
 - Go 1.25+
-- PostgreSQL 16 (tables are auto-migrated on startup)
+- PostgreSQL 16 (`main.go` runs `AutoMigrate` for core models on startup, while 5 service-layer tables — `deploy_approvals`, `deploy_release_snapshots`, `deploy_operations`, `k8s_object_versions`, and `param_template_histories` — are auto-migrated by their `internal/service` initializers)
 - Redis (task queue, default `127.0.0.1:6379`)
 
 ### Configuration
 
-All settings can be provided via `config/configs.yaml` or environment variables with the `ZEBRA_` prefix:
+Core settings can be provided via `config/configs.yaml` or `ZEBRA_`-prefixed environment variables, alongside runtime environment variables for hot-config polling, rollout timeout, node-side pull registry rewriting, and Feishu fallbacks:
 
 | Config (YAML path)          | Environment Variable       | Description                                              | Default (`config.go` / `configs.yaml`) |
 | --------------------------- | -------------------------- | -------------------------------------------------------- | -------------------------------------- |
@@ -411,6 +425,11 @@ All settings can be provided via `config/configs.yaml` or environment variables 
 | `redis.password`            | `ZEBRA_REDIS_PASSWORD`     | Redis password                                           | —                                      |
 | `redis.db`                  | `ZEBRA_REDIS_DB`           | Redis DB index                                           | `0`                                    |
 | `worker.concurrency`        | `ZEBRA_WORKER_CONCURRENCY` | Asynq Worker concurrency                                 | `3`                                    |
+| — (runtime env)             | `ZEBRA_SETTINGS_URL`       | Platform hot-config endpoint; **must be set to `http://host.docker.internal:4125/internal/settings/effective` inside containers** | `http://127.0.0.1:4125/internal/settings/effective` |
+| — (runtime env)             | `ZEBRA_CONFIG_TTL_SECONDS` | Local `platform_config` cache TTL in seconds             | `30`                                   |
+| — (runtime env)             | `ZEBRA_DEPLOY_ROLLOUT_TIMEOUT_SECONDS` | K8s rollout readiness wait timeout in seconds | `180`                                  |
+| — (runtime env)             | `ZEBRA_REGISTRY_PULL`      | Override registry host written into K8s manifests when cluster nodes pull from a different endpoint than Harbor push | — |
+| — (runtime env)             | `ZEBRA_FEISHU_WEBHOOK` / `ZEBRA_FEISHU_SECRET` | Fallback Feishu bot webhook URL & HMAC secret when unset in `platform_config` | — |
 
 ### Run
 
@@ -583,6 +602,8 @@ Please file issues at [Issues](https://github.com/ZebraOps/zebra-cicd/issues).
   10-minute stale-task reclaimer and the batch resumer, so two replicas can both decide a batch is idle and
   release the same next task. The per-app×env deploy mutex is a database index, but the ticker side is
   single-replica by assumption.
+- **30 non-read-only actions are explicitly unverifiable** (`exec` / `connect` / one-shot trigger operations across the platform's 179 non-read-only actions), because their side effects exist only on the target host or external system and require human confirmation.
+- **22 of the 149 generated verification rules are still `weak`** (`strong 112 / medium 15 / weak 22`, hard-capped `<= 25` by `test_weak_rules_bounded_at_25`; **154 runtime merged effective rules**): `weak` rules only prove a 2xx response and are progressively tightened to field-level assertions.
 - **Jenkins integration depends on network reachability** — timeouts and bad credentials both surface as a
   generic 500, with the real reason only in the logs.
 - **Concurrent deploys of different applications can still overwrite the same shared ConfigMap** — the mutex
@@ -624,7 +645,10 @@ This repository contains **no real credentials**:
 | `ZEBRA_APP_RBACURL` | ZebraRBAC URL (default `http://host.docker.internal:4122`; set to `http://127.0.0.1:4122` on bare-metal Linux) |
 | `ZEBRA_APP_JENKINSPASS`, `ZEBRA_APP_GITLABTOKEN`, `ZEBRA_APP_HARBORUSER`, `ZEBRA_APP_HARBORPASSWORD` | External build & registry credentials |
 | `ZEBRA_FIELD_KEY` / `ZEBRA_SECRET_KEY` | Credential field encryption key (see above) |
-| `ZEBRA_INTERNAL_TOKEN` | Read platform config from the control plane |
+| `ZEBRA_INTERNAL_TOKEN` | Shared internal token for reading `platform_config` from the control plane (silently falls back to defaults if unset) |
+| `ZEBRA_SETTINGS_URL` / `ZEBRA_CONFIG_TTL_SECONDS` | Platform hot-config URL (code default `http://127.0.0.1:4125/internal/settings/effective`; override to `http://host.docker.internal:4125/internal/settings/effective` inside containers) and cache TTL (`30` s) |
+| `ZEBRA_DEPLOY_ROLLOUT_TIMEOUT_SECONDS` / `ZEBRA_REGISTRY_PULL` | Rollout readiness timeout (`180` s default) and K8s node-side pull registry host override |
+| `ZEBRA_FEISHU_WEBHOOK` / `ZEBRA_FEISHU_SECRET` | Fallback Feishu bot webhook URL and signing secret |
 
 ## 🔗 Related repositories
 
